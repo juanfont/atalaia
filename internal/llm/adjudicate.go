@@ -96,7 +96,16 @@ func (a *Adjudicator) Adjudicate(ctx context.Context, diff []byte, deduped []det
 			verdicts = append(verdicts, v)
 			continue
 		}
-		if pairedAccessKeyID(idx, d.File, d.Line, d.Match) {
+		if jdkTruststoreDefault(idx, d.File, d.Line, d.Match) {
+			verdicts = append(verdicts, Verdict{
+				FindingID:  d.ID,
+				Verdict:    VerdictDismissed,
+				Confidence: 1.0,
+				Reason:     jdkTruststoreDefaultReason,
+			})
+			continue
+		}
+		if onlyGenericRules(d.Detections) && pairedAccessKeyID(idx, d.File, d.Line, d.Match) {
 			verdicts = append(verdicts, Verdict{
 				FindingID:  d.ID,
 				Verdict:    VerdictDismissed,

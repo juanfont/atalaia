@@ -147,9 +147,15 @@ func splitLongLine(line string, size, overlap int) []string {
 			out = append(out, line[start:])
 			break
 		}
-		for end > start && !utf8.RuneStart(line[end]) {
-			end--
+		cut := end
+		for cut > start && !utf8.RuneStart(line[cut]) {
+			cut--
 		}
+		if cut > start {
+			end = cut
+		}
+		// Invalid UTF-8 can hold no rune start in a whole piece; the
+		// raw byte cut stands then, so every piece makes progress.
 		out = append(out, line[start:end])
 		next := end - overlap
 		for next > start && !utf8.RuneStart(line[next]) {

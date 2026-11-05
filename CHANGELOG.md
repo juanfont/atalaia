@@ -4,7 +4,27 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versioning: [S
 
 ## [Unreleased]
 
-## [0.9.1], 2026-11-05
+## [0.9.2], 2026-11-05
+
+### Fixed
+
+- **Deep-window splitting could loop forever.** A line of invalid UTF-8
+  made only of continuation bytes left the splitter no rune boundary to
+  cut at, so it never advanced and kept allocating. A crafted diff could
+  pin a CPU and exhaust memory. The splitter now falls back to a raw
+  byte cut and always makes progress. Introduced in 0.9.1.
+- **`changeit` is dismissed only on JDK truststore lines.** 0.9.1 made it
+  a global sentinel. On a line referring to `cacerts` or a truststore it
+  is the public default protecting public CA certificates, and is still
+  dismissed without a model call. Elsewhere, such as a keystore holding
+  a private key, the model judges it, because a default password there
+  is weak configuration worth reporting.
+- **The access-key pairing rule applies only to identifier-shaped values
+  from generic rules.** A value with a separator or all in lowercase
+  (`root-user`, `miniouser`) is a chosen account name. Generated-looking
+  keys and findings from vendor-specific detector rules go to the model
+  even when a secret-key sibling sits next to them.
+
 
 ### Fixed
 

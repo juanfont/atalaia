@@ -156,6 +156,10 @@ func ground(diff []byte, cands []DeepCandidate, taken []detector.DedupedFinding,
 				decision.Outcome = "access_key_id"
 				return
 			}
+			if jdkTruststoreDefault(idx, file, line, match) {
+				decision.Outcome = "sentinel"
+				return
+			}
 
 			// A bare variable NAME grounds happily, because it really is in
 			// the line: "PG_PASSWORD" is a substring of "${PG_PASSWORD}".

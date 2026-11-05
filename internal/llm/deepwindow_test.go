@@ -3,6 +3,7 @@ package llm
 import (
 	"strings"
 	"testing"
+	"time"
 )
 
 const twoFileDiff = `diff --git a/a.go b/a.go
@@ -182,5 +183,28 @@ func TestBuildDeepWindows_ElidesBinaryBlobs(t *testing.T) {
 	}
 	if !strings.Contains(all, encodedSecret) {
 		t.Error("short base64 such as an encoded secret must be kept")
+	}
+}
+
+// A line of UTF-8 continuation bytes has no rune start to cut at. The
+// splitter must still make progress instead of looping forever.
+func TestSplitLongLine_InvalidUTF8Terminates(t *testing.T) {
+	line := strings.Repeat("\x80", 10000)
+	done := make(chan []string, 1)
+	go func() { done <- splitLongLine(line, 1000, 256) }()
+	select {
+	case pieces := <-done:
+		total := 0
+		for _, p := range pieces {
+			if p == "" {
+				t.Fatal("empty piece")
+			}
+			total += len(p)
+		}
+		if total < len(line) {
+			t.Errorf("pieces cover %d of %d bytes", total, len(line))
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("splitLongLine did not terminate on invalid UTF-8")
 	}
 }

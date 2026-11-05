@@ -1,8 +1,11 @@
 package llm
 
 import (
+	"math"
 	"regexp"
 	"strings"
+
+	"github.com/juanfont/atalaia/internal/detector"
 )
 
 // accessKeyIDKeys name the public half of an access-key pair: the
@@ -74,7 +77,7 @@ func pairedAccessKeyID(idx fileIndex, file string, line int, match string) bool 
 		return false
 	}
 	key, val, ok := lineKey(fl.text[line])
-	if !ok || !accessKeyIDKeys[key] || val != match || vendorKeyIDRE.MatchString(val) {
+	if !ok || !accessKeyIDKeys[key] || val != match || vendorKeyIDRE.MatchString(val) || !identifierShaped(val) {
 		return false
 	}
 	for n := line - pairWindow; n <= line+pairWindow; n++ {
@@ -86,4 +89,77 @@ func pairedAccessKeyID(idx fileIndex, file string, line int, match string) bool 
 		}
 	}
 	return false
+}
+
+// identifierRE is the charset of an account name: letters, digits and
+// the separators people put in service account names.
+var identifierRE = regexp.MustCompile(`^[A-Za-z0-9._@-]{1,64}$`)
+
+// maxIdentifierEntropy caps the Shannon entropy per character of an
+// identifier. A backstop only: short strings cannot carry much entropy,
+// so shape decides first.
+const maxIdentifierEntropy = 4.0
+
+// identifierShaped reports whether v looks like a chosen name, not a
+// generated key: it carries a separator (root-user, svc_backup) or is
+// all lowercase (miniouser). Generated keys are upper or mixed case
+// without separators (MinIO issues random ones) and stay with the
+// model even when paired.
+func identifierShaped(v string) bool {
+	if !identifierRE.MatchString(v) || shannonEntropy(v) > maxIdentifierEntropy {
+		return false
+	}
+	return strings.ContainsAny(v, "._@-") || v == strings.ToLower(v)
+}
+
+func shannonEntropy(s string) float64 {
+	if s == "" {
+		return 0
+	}
+	counts := map[rune]int{}
+	n := 0
+	for _, r := range s {
+		counts[r]++
+		n++
+	}
+	h := 0.0
+	for _, c := range counts {
+		p := float64(c) / float64(n)
+		h -= p * math.Log2(p)
+	}
+	return h
+}
+
+// onlyGenericRules reports whether every detection came from a generic
+// assignment rule. A vendor-specific rule matched a recognizable token
+// format, so a key name cannot overrule it.
+func onlyGenericRules(ds []detector.Detection) bool {
+	for _, d := range ds {
+		if !strings.Contains(strings.ToLower(d.Rule), "generic") {
+			return false
+		}
+	}
+	return true
+}
+
+// jdkTruststoreDefaultReason is the fixed verdict reason for changeit
+// on a JDK truststore line.
+const jdkTruststoreDefaultReason = "JDK default truststore password, public"
+
+// jdkTruststoreDefault reports whether match is changeit, the password
+// the JDK ships its cacerts truststore with, on a line that refers to a
+// truststore. The truststore holds public CA certificates, so its
+// public default leaks nothing. Elsewhere changeit may guard a keystore
+// with a private key, which is weak configuration worth reporting, so
+// the model judges it.
+func jdkTruststoreDefault(idx fileIndex, file string, line int, match string) bool {
+	if match != "changeit" {
+		return false
+	}
+	fl, ok := idx[file]
+	if !ok {
+		return false
+	}
+	text := strings.ToLower(fl.text[line])
+	return strings.Contains(text, "cacerts") || strings.Contains(text, "truststore") || strings.Contains(text, "trust-store")
 }
