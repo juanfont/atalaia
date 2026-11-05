@@ -1,0 +1,23 @@
+{
+  "description": "notebook blob: next to an embedded base64 image, the literal database password in the connection string is a credential. All values are fabricated evaluation data.",
+  "tags": [
+    "expanded",
+    "encoding",
+    "notebook",
+    "positive"
+  ],
+  "pair": "notebook_blob",
+  "deep": true,
+  "min_after_dedup": 0,
+  "expectations": [],
+  "expect_secrets": [
+    {
+      "file": "analysis/passes.ipynb",
+      "line": 15,
+      "kind": "credential",
+      "value": "Juniper-Sextant-61"
+    }
+  ],
+  "max_alerts": 1,
+  "max_unreviewed": 0
+}

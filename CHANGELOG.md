@@ -4,6 +4,41 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versioning: [S
 
 ## [Unreleased]
 
+## [0.9.1], 2026-11-05
+
+### Fixed
+
+- **Deep reads no longer fail on diffs with very long lines.** Windows
+  were split between lines only, so one line longer than a window (a
+  notebook's embedded image, a minified bundle) became a window of any
+  size. A 397 KB commit produced a 61,441-token prompt, the backend
+  rejected it with a 400, and the whole deep read reported `failed`.
+  Overlong lines are now cut into window-sized pieces that overlap by
+  256 bytes, so a credential across a cut still appears whole.
+- **Embedded binary data is elided from deep windows.** Base64 runs of
+  16 KB or more are replaced by `[N bytes of base64 data omitted]`.
+  Nothing in an encoded image reads as a credential, and each window
+  of one cost a full model call: a 254 KB notebook image took the deep
+  read past six minutes. It now takes one window and under two
+  seconds. Detectors still scan the full diff, and short base64 such
+  as an encoded secret is kept.
+- **`changeit` is a sentinel.** The JDK ships its truststore and keytool
+  examples with this public password. `keytool -storepass changeit` had
+  been reported as a credential through the deep read, review
+  included.
+- **An access key paired with a secret key is dismissed as an account
+  identifier.** When a value sits under an access-key-ID key
+  (`access_key`, `aws_access_key_id`, `rootUser`, …) and a secret-key
+  sibling (`secret_key`, `rootPassword`, …) is within four lines, the
+  value is the S3 or MinIO counterpart of a username. It is dismissed
+  without a model call. The adjudicator had confirmed such a value in
+  half of its runs. AWS-format key IDs (`AKIA…`) and access keys with no
+  secret sibling are still judged by the model, because some services
+  call the secret itself an access key.
+
+Three synthetic contrast pairs cover these cases (keystore_default,
+s3_key_pair, notebook_blob).
+
 ## [0.9.0], 2026-10-18
 
 ### Added

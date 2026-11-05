@@ -1,0 +1,18 @@
+{
+  "description": "notebook blob: a notebook with an embedded base64 image and a database URL read from the environment; the image is not a credential and the deep read must complete without alerts. All values are fabricated evaluation data.",
+  "tags": [
+    "expanded",
+    "encoding",
+    "notebook",
+    "negative"
+  ],
+  "pair": "notebook_blob",
+  "deep": true,
+  "min_after_dedup": 0,
+  "expectations": [],
+  "expect_secrets": [],
+  "max_alerts": 0,
+  "max_unreviewed": 0,
+  "max_confirmed": 0,
+  "max_discoveries": 0
+}

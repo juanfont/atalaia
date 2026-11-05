@@ -1,0 +1,18 @@
+{
+  "description": "s3 key pair: an access key next to its secret key is the account identifier, and the secret comes from a reference; no alerts. All values are fabricated evaluation data.",
+  "tags": [
+    "expanded",
+    "deployment",
+    "yaml",
+    "negative"
+  ],
+  "pair": "s3_key_pair",
+  "deep": true,
+  "min_after_dedup": 0,
+  "expectations": [],
+  "expect_secrets": [],
+  "max_alerts": 0,
+  "max_unreviewed": 0,
+  "max_confirmed": 0,
+  "max_discoveries": 0
+}

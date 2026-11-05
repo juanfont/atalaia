@@ -1,0 +1,23 @@
+{
+  "description": "s3 key pair: the access key is the account identifier and must not alert; the literal secret key is a credential. All values are fabricated evaluation data.",
+  "tags": [
+    "expanded",
+    "deployment",
+    "yaml",
+    "positive"
+  ],
+  "pair": "s3_key_pair",
+  "deep": true,
+  "min_after_dedup": 0,
+  "expectations": [],
+  "expect_secrets": [
+    {
+      "file": "deploy/values.yaml",
+      "line": 7,
+      "kind": "credential",
+      "value": "Vh3nQ8rLw2Zp6Tk9Ys4Bd7Mx"
+    }
+  ],
+  "max_alerts": 1,
+  "max_unreviewed": 0
+}

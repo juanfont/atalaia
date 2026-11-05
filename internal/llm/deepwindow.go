@@ -1,7 +1,9 @@
 package llm
 
 import (
+	"fmt"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/juanfont/atalaia/internal/detector"
 )
@@ -84,6 +86,7 @@ func buildDeepWindows(diff []byte, budgetTokens, maxWindows int) ([]string, bool
 // by lines when the block alone exceeds one window's budget. Every
 // piece repeats the header so no window is anonymous.
 func splitBlock(block detector.AddedBlock, budget int) []string {
+	block.Content = elideBlobs(block.Content)
 	header := deepWindowHeader + block.Path + "\n"
 	whole := header + block.Content + "\n"
 	if estimateTokens(whole) <= budget {
@@ -106,6 +109,15 @@ func splitBlock(block detector.AddedBlock, budget int) []string {
 			cur.WriteString(header)
 			tok = head
 		}
+		if head+lt > budget {
+			// One line larger than a whole window: a notebook output
+			// cell or a minified bundle. Cut it into window-sized
+			// pieces, each a window of its own.
+			for _, piece := range splitLongLine(line, (budget-head-1)*tokenChars, longLineOverlap) {
+				out = append(out, header+piece+"\n")
+			}
+			continue
+		}
 		cur.WriteString(line)
 		cur.WriteString("\n")
 		tok += lt
@@ -114,4 +126,77 @@ func splitBlock(block detector.AddedBlock, budget int) []string {
 		out = append(out, cur.String())
 	}
 	return out
+}
+
+// longLineOverlap is how many bytes consecutive pieces of a cut line
+// share. A credential shorter than this that straddles a cut appears
+// whole in the next piece.
+const longLineOverlap = 256
+
+// splitLongLine cuts line into pieces of at most size bytes, each
+// starting overlap bytes before the previous one ended. Cuts land on
+// rune boundaries.
+func splitLongLine(line string, size, overlap int) []string {
+	if size <= overlap {
+		size = overlap * 2
+	}
+	var out []string
+	for start := 0; start < len(line); {
+		end := start + size
+		if end >= len(line) {
+			out = append(out, line[start:])
+			break
+		}
+		for end > start && !utf8.RuneStart(line[end]) {
+			end--
+		}
+		out = append(out, line[start:end])
+		next := end - overlap
+		for next > start && !utf8.RuneStart(line[next]) {
+			next--
+		}
+		if next <= start {
+			next = end
+		}
+		start = next
+	}
+	return out
+}
+
+// minBlobBytes is the shortest base64 run elided from deep windows. No
+// credential comes near it: a 4096-bit private key encodes to about
+// 4.5 KB. Runs this long are embedded binaries such as notebook images.
+const minBlobBytes = 16 << 10
+
+// elideBlobs replaces long base64 runs with a marker. It applies to the
+// deep read's windows only: detectors still scan the full diff, and
+// grounding locates values in the original. The model reads nothing
+// in an encoded image, and each window of one is a full LLM call.
+func elideBlobs(content string) string {
+	if len(content) < minBlobBytes {
+		return content
+	}
+	var b strings.Builder
+	run := 0
+	for i := 0; i <= len(content); i++ {
+		if i < len(content) && isBase64Byte(content[i]) {
+			run++
+			continue
+		}
+		if run >= minBlobBytes {
+			fmt.Fprintf(&b, "[%d bytes of base64 data omitted]", run)
+		} else {
+			b.WriteString(content[i-run : i])
+		}
+		run = 0
+		if i < len(content) {
+			b.WriteByte(content[i])
+		}
+	}
+	return b.String()
+}
+
+func isBase64Byte(c byte) bool {
+	return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') ||
+		c == '+' || c == '/' || c == '=' || c == '_' || c == '-'
 }

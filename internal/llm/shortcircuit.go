@@ -14,6 +14,9 @@ var Sentinels = map[string]string{
 	"AKIAIOSFODNN7EXAMPLE":                     "AWS documentation sample access key",
 	"wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY": "AWS documentation sample secret access key",
 	"AKIA1234567890ABCDEF":                     "AWS placeholder access key",
+	// The JDK ships cacerts and keytool examples with this password.
+	// It is public, so a keytool -storepass changeit leaks nothing.
+	"changeit": "JDK default keystore password, public",
 }
 
 // SentinelPrefixes match anything starting with these strings.

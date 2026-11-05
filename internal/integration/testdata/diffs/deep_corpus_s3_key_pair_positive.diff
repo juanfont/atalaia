@@ -1,0 +1,14 @@
+diff --git a/deploy/values.yaml b/deploy/values.yaml
+new file mode 100644
+--- /dev/null
++++ b/deploy/values.yaml
+@@ -0,0 +1,9 @@
++backup:
++  enabled: true
++  # Uploader credentials, read by the job via $BACKUP_SECRET_KEY
++  credentials:
++    store:
++      access_key: backup-writer
++      secret_key: "Vh3nQ8rLw2Zp6Tk9Ys4Bd7Mx"
++  bucket: nightly-dumps
++  schedule: "0 3 * * *"

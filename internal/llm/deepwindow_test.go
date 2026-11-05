@@ -129,3 +129,58 @@ func TestBuildDeepWindows_LosesNoAddedLine(t *testing.T) {
 		t.Errorf("packed %d added lines, want all 200", total)
 	}
 }
+
+// A single added line longer than the window budget (a notebook output
+// cell, a minified bundle) used to become one window of any size. A
+// 240 KB line produced a 61k-token prompt and the backend rejected it
+// with a 400, failing the whole deep read. Long lines are cut into
+// overlapping pieces instead, so a value across a cut survives whole.
+func TestBuildDeepWindows_SplitsOverlongLine(t *testing.T) {
+	const budget = 1000
+	secret := "postgres://etl:Cobalt-Fjord-82@warehouse.internal/raw"
+	line := strings.Repeat("var q=r(s,t);u.v(w);", 2400) // 48 KB of minified-JS filler
+	cut := budget * tokenChars / 2
+	line = line[:cut-len(secret)/2] + secret + line[cut-len(secret)/2:]
+	diff := "diff --git a/dist/app.min.js b/dist/app.min.js\n--- a/dist/app.min.js\n+++ b/dist/app.min.js\n@@ -0,0 +1,1 @@\n+" + line + "\n"
+
+	windows, _ := buildDeepWindows([]byte(diff), budget, 0)
+	if len(windows) < 2 {
+		t.Fatalf("a 48 KB line must span several windows, got %d", len(windows))
+	}
+	found := false
+	for i, w := range windows {
+		if got := estimateTokens(w); got > budget {
+			t.Errorf("window %d is %d tokens, over the %d budget", i, got, budget)
+		}
+		if !strings.HasPrefix(w, deepWindowHeader+"dist/app.min.js\n") {
+			t.Errorf("window %d lost its file header", i)
+		}
+		found = found || strings.Contains(w, secret)
+	}
+	if !found {
+		t.Error("a value straddling a cut must appear whole in some window")
+	}
+}
+
+// Embedded binary data (a notebook's base64 PNG) is elided from deep
+// windows: nothing in it reads as a credential, and reading it cost
+// one model call per window. A 254 KB image took the deep read past
+// six minutes. Short base64, such as an encoded secret, is kept.
+func TestBuildDeepWindows_ElidesBinaryBlobs(t *testing.T) {
+	blob := strings.Repeat("iVBORw0KGgoAAAANSUhEUgAAAoAAAAHgCAYAAAA10dzk", 2000) // ~88 KB
+	encodedSecret := "Q29iYWx0LUZqb3JkLTgyCg=="
+	diff := "diff --git a/nb.ipynb b/nb.ipynb\n--- a/nb.ipynb\n+++ b/nb.ipynb\n@@ -0,0 +1,2 @@\n" +
+		"+      \"image/png\": \"" + blob + "\"\n" +
+		"+  db_password_b64: " + encodedSecret + "\n"
+	windows, _ := buildDeepWindows([]byte(diff), 4000, 0)
+	all := strings.Join(windows, "")
+	if len(windows) != 1 || strings.Contains(all, blob[:1000]) {
+		t.Fatalf("an 88 KB blob must be elided into one small window, got %d windows", len(windows))
+	}
+	if !strings.Contains(all, "\"image/png\": \"") || !strings.Contains(all, "base64 data omitted") {
+		t.Errorf("the surrounding text and an elision marker must remain: %q", all[:200])
+	}
+	if !strings.Contains(all, encodedSecret) {
+		t.Error("short base64 such as an encoded secret must be kept")
+	}
+}

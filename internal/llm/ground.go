@@ -79,6 +79,7 @@ func ground(diff []byte, cands []DeepCandidate, taken []detector.DedupedFinding,
 
 	seen := make(map[string]bool, len(cands))
 	out := make([]Discovery, 0, len(cands))
+	var idx fileIndex
 
 	for i, c := range cands {
 		func() {
@@ -146,6 +147,13 @@ func ground(diff []byte, cands []DeepCandidate, taken []detector.DedupedFinding,
 			// AKIAIOSFODNN7EXAMPLE is the same non-secret.
 			if _, isSentinel := classifySentinel(match); isSentinel {
 				decision.Outcome = "sentinel"
+				return
+			}
+			if idx == nil {
+				idx = buildFileIndex(diff)
+			}
+			if pairedAccessKeyID(idx, file, line, match) {
+				decision.Outcome = "access_key_id"
 				return
 			}
 

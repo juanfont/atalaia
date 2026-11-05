@@ -1,7 +1,7 @@
 # Secret-scanning evaluation corpus
 
-194 fixtures in `diffs/`: 26 existing regression cases plus 168 expanded cases in
-84 positive/negative contrast pairs. All credentials and keys are
+200 fixtures in `diffs/`: 26 existing regression cases plus 174 expanded cases in
+87 positive/negative contrast pairs. All credentials and keys are
 fabricated evaluation data. The fixtures are submitted as diff text;
 the programs and commands inside them are never executed.
 
@@ -23,9 +23,9 @@ removed lines, and unchanged context are negative controls.
 | ciphertext | 6 | 12 |
 | context | 4 | 8 |
 | data-role | 6 | 12 |
-| deployment | 6 | 12 |
+| deployment | 8 | 16 |
 | diff-boundary | 7 | 14 |
-| encoding | 2 | 4 |
+| encoding | 3 | 6 |
 | key-material | 3 | 6 |
 | mixed | 3 | 6 |
 | reference | 16 | 32 |

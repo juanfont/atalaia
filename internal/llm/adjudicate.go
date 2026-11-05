@@ -90,9 +90,19 @@ func (a *Adjudicator) Adjudicate(ctx context.Context, diff []byte, deduped []det
 
 	verdicts := make([]Verdict, 0, len(deduped))
 	var llmBound []detector.DedupedFinding
+	idx := buildFileIndex(diff)
 	for _, d := range deduped {
 		if v, ok := shortCircuit(d); ok {
 			verdicts = append(verdicts, v)
+			continue
+		}
+		if pairedAccessKeyID(idx, d.File, d.Line, d.Match) {
+			verdicts = append(verdicts, Verdict{
+				FindingID:  d.ID,
+				Verdict:    VerdictDismissed,
+				Confidence: 1.0,
+				Reason:     accessKeyIDReason,
+			})
 			continue
 		}
 		llmBound = append(llmBound, d)
