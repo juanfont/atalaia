@@ -26,6 +26,7 @@ type Config struct {
 	LLM           LLMConfig
 	Observability ObservabilityConfig
 	Tailscale     TailscaleConfig
+	Fingerprint   FingerprintConfig
 	Log           LogConfig
 }
 
@@ -245,6 +246,17 @@ type TailscaleConfig struct {
 	ListenOnly bool
 }
 
+// FingerprintConfig keys the HMAC that identifies a finding's value
+// across places. An empty Key turns fingerprints off. The key comes from
+// ATALAIA_FINGERPRINT_KEY only, never the YAML.
+type FingerprintConfig struct {
+	Key     []byte
+	Version string
+}
+
+// MinFingerprintKeyBytes is the shortest key accepted.
+const MinFingerprintKeyBytes = 32
+
 type LogConfig struct {
 	Format     string
 	Level      zerolog.Level
@@ -334,6 +346,9 @@ func setDefaults() {
 	viper.SetDefault("tailscale.ephemeral", false)
 	viper.SetDefault("tailscale.listen_only", true)
 
+	// fingerprint
+	viper.SetDefault("fingerprint.version", "v1")
+
 	// log (compat with the existing block)
 	viper.SetDefault("log.level", "info")
 	viper.SetDefault("log.format", TextLogFormat)
@@ -352,6 +367,7 @@ func GetConfig() (*Config, error) {
 		LLM:           readLLMConfig(),
 		Observability: readObservabilityConfig(),
 		Tailscale:     readTailscaleConfig(),
+		Fingerprint:   readFingerprintConfig(),
 		Log:           readLogConfig(),
 	}
 
@@ -477,6 +493,13 @@ func readTailscaleConfig() TailscaleConfig {
 	}
 }
 
+func readFingerprintConfig() FingerprintConfig {
+	return FingerprintConfig{
+		Key:     []byte(viper.GetString("fingerprint.key")),
+		Version: viper.GetString("fingerprint.version"),
+	}
+}
+
 func readLogConfig() LogConfig {
 	levelStr := viper.GetString("log.level")
 	level, err := zerolog.ParseLevel(levelStr)
@@ -542,6 +565,15 @@ func validateConfig(cfg *Config) error {
 		}
 	}
 
+	if n := len(cfg.Fingerprint.Key); n > 0 {
+		if n < MinFingerprintKeyBytes {
+			errs = append(errs, fmt.Sprintf("fingerprint.key must be at least %d bytes, got %d", MinFingerprintKeyBytes, n))
+		}
+		if cfg.Fingerprint.Version == "" {
+			errs = append(errs, "fingerprint.version is required when fingerprint.key is set")
+		}
+	}
+
 	for _, name := range cfg.Detectors.Enabled {
 		switch name {
 		case "gitleaks":
@@ -566,7 +598,7 @@ func validateConfig(cfg *Config) error {
 }
 
 // ValidateAuthKeyNotInFile rejects YAML files that embed
-// `tailscale.auth_key` as a literal value. The design requires the
+// `tailscale.auth_key` or `fingerprint.key` as a literal value. The design requires the
 // auth key to come from the environment (ATALAIA_TAILSCALE_AUTH_KEY)
 // only — keys in config files leak into version control and backups.
 // path may be empty (no file) in which case this is a no-op.
@@ -583,12 +615,18 @@ func ValidateAuthKeyNotInFile(path string) error {
 		Tailscale struct {
 			AuthKey string `yaml:"auth_key"`
 		} `yaml:"tailscale"`
+		Fingerprint struct {
+			Key string `yaml:"key"`
+		} `yaml:"fingerprint"`
 	}
 	if err := yaml.Unmarshal(body, &shape); err != nil {
 		return nil // syntax errors surface via the real loader
 	}
 	if strings.TrimSpace(shape.Tailscale.AuthKey) != "" {
 		return fmt.Errorf("tailscale.auth_key must come from the environment (ATALAIA_TAILSCALE_AUTH_KEY); not from %q", path)
+	}
+	if strings.TrimSpace(shape.Fingerprint.Key) != "" {
+		return fmt.Errorf("fingerprint.key must come from the environment (ATALAIA_FINGERPRINT_KEY); not from %q", path)
 	}
 	return nil
 }

@@ -111,6 +111,12 @@ observability:
     path: /var/lib/atalaia/audit.jsonl
     reveal_matches: false           # true => raw matched values land in the audit log (opt-in)
 
+# Keyed HMAC of each finding's value, so a client can tell it is the same
+# secret in several places without holding it. Empty turns it off.
+fingerprint:
+  key: ""        # only from ATALAIA_FINGERPRINT_KEY; 32 bytes or more
+  version: v1    # prefix on every fingerprint; bump it when the key rotates
+
 # Optional: have Atalaia listen on a Tailscale / Headscale tailnet.
 # auth_key MUST come from the environment (ATALAIA_TAILSCALE_AUTH_KEY),
 # never this file.

@@ -293,3 +293,55 @@ func TestValidateConfig_ThinkingTokenBudget(t *testing.T) {
 		t.Errorf("0 means no cap and must pass: %v", err)
 	}
 }
+
+func TestFingerprintKeyTooShort(t *testing.T) {
+	resetViper()
+	t.Setenv("ATALAIA_FINGERPRINT_KEY", "0123456789abcdef")
+	if err := ReadViperConfig("testdata/minimal.yaml", true); err != nil {
+		t.Fatalf("ReadViperConfig: %v", err)
+	}
+	_, err := GetConfig()
+	if err == nil || !strings.Contains(err.Error(), "fingerprint.key") {
+		t.Fatalf("want an error naming fingerprint.key, got %v", err)
+	}
+}
+
+func TestFingerprintFromEnv(t *testing.T) {
+	resetViper()
+	key := "0123456789abcdef0123456789abcdef"
+	t.Setenv("ATALAIA_FINGERPRINT_KEY", key)
+	if err := ReadViperConfig("testdata/minimal.yaml", true); err != nil {
+		t.Fatalf("ReadViperConfig: %v", err)
+	}
+	cfg, err := GetConfig()
+	if err != nil {
+		t.Fatalf("GetConfig: %v", err)
+	}
+	if string(cfg.Fingerprint.Key) != key || cfg.Fingerprint.Version != "v1" {
+		t.Errorf("got version %q and a key of %d bytes", cfg.Fingerprint.Version, len(cfg.Fingerprint.Key))
+	}
+}
+
+func TestFingerprintUnsetIsValid(t *testing.T) {
+	resetViper()
+	if err := ReadViperConfig("testdata/minimal.yaml", true); err != nil {
+		t.Fatalf("ReadViperConfig: %v", err)
+	}
+	cfg, err := GetConfig()
+	if err != nil {
+		t.Fatalf("GetConfig: %v", err)
+	}
+	if len(cfg.Fingerprint.Key) != 0 {
+		t.Error("key set without being configured")
+	}
+}
+
+func TestFingerprintKeyOnlyFromEnv(t *testing.T) {
+	err := ValidateAuthKeyNotInFile("testdata/fingerprint-key-in-yaml.yaml")
+	if err == nil || !strings.Contains(err.Error(), "fingerprint.key") {
+		t.Fatalf("want a refusal naming fingerprint.key, got %v", err)
+	}
+	if strings.Contains(err.Error(), "leaked-into-yaml") {
+		t.Error("the error repeats the key")
+	}
+}
