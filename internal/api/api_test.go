@@ -1274,3 +1274,48 @@ func TestCheck_FingerprintNotInAudit(t *testing.T) {
 		}
 	}
 }
+
+func tooLargeServer(t *testing.T) *httptest.Server {
+	t.Helper()
+	srv := newTestServerWith(t, &fakeAdjudicator{}, fakeReachability{ready: true},
+		func(c *types.Config) { c.Server.MaxBodyBytes = 1024 }, nil)
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+func postStatus(t *testing.T, srv *httptest.Server, ct string, body []byte) (int, string) {
+	t.Helper()
+	resp, err := http.Post(srv.URL+"/check", ct, bytes.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	b, _ := io.ReadAll(resp.Body)
+	return resp.StatusCode, string(b)
+}
+
+func TestCheck_TooLargeReturns413(t *testing.T) {
+	srv := tooLargeServer(t)
+	if code, body := postStatus(t, srv, "text/x-diff", bytes.Repeat([]byte("a"), 1025)); code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("1025 bytes: status %d, want 413 (%s)", code, body)
+	} else if !strings.Contains(body, `"error"`) {
+		t.Errorf("no error body: %s", body)
+	}
+	if code, _ := postStatus(t, srv, "text/x-diff", bytes.Repeat([]byte("a"), 1024)); code == http.StatusRequestEntityTooLarge {
+		t.Fatalf("exactly 1024 bytes must be accepted, got 413")
+	}
+}
+
+func TestCheck_TooLargeJSONReturns413(t *testing.T) {
+	srv := tooLargeServer(t)
+	mk := func(n int) []byte {
+		const frame = `{"diff":""}`
+		return []byte(`{"diff":"` + strings.Repeat("a", n-len(frame)) + `"}`)
+	}
+	if code, body := postStatus(t, srv, "application/json", mk(1025)); code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("1025 bytes: status %d, want 413 (%s)", code, body)
+	}
+	if code, _ := postStatus(t, srv, "application/json", mk(1024)); code == http.StatusRequestEntityTooLarge {
+		t.Fatalf("exactly 1024 bytes must be accepted, got 413")
+	}
+}

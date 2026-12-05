@@ -369,7 +369,8 @@ for _, v := range resp.Verdicts {
 | Code | When |
 |---|---|
 | 200 | Adjudication succeeded. Body is `CheckResponse`. A partial scan (some detector failed but findings were still produced) is still a 200; check `stats.detector_errors`. |
-| 400 | Invalid body, missing diff, body over `server.max_body_bytes`, unsupported Content-Type. |
+| 400 | Invalid body, missing diff, unsupported Content-Type. |
+| 413 | Body over `server.max_body_bytes` (a body exactly at the cap is accepted). Split the diff and send the parts. Retrying the same body fails again. |
 | 401 | `server.auth_token` set, request missing or wrong. |
 | 502 | LLM call failed (upstream timeout, parse error, transport error). Response body has an `{"error": "..."}` shape with the underlying message. |
 | 503 | Not adjudicated, **retry with backoff**. Either the LLM queue is full (`llm.queue_max` reached), or the scan was inconclusive — every detector failed and nothing was found, so atalaia fails closed rather than return a false "clean". |

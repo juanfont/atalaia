@@ -11,6 +11,12 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versioning: [S
   while the `id` stays per location. It is absent unless a key is
   configured.
 
+### Fixed
+
+- **A body over `server.max_body_bytes` is now 413, not 400.** Clients
+  can tell "split the diff" from "malformed request". A body exactly at
+  the cap is still accepted.
+
 ## [0.9.2], 2026-11-05
 
 ### Fixed

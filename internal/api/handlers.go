@@ -29,8 +29,13 @@ func (a *App) Check(w http.ResponseWriter, r *http.Request) {
 
 	diff, deep, err := readCheckRequest(r, a.config.Server.MaxBodyBytes)
 	if err != nil {
-		metrics.CheckRequestsTotal.WithLabelValues("400").Inc()
-		writeError(w, http.StatusBadRequest, err.Error())
+		status := http.StatusBadRequest
+		var tooLarge *tooLargeError
+		if errors.As(err, &tooLarge) {
+			status = http.StatusRequestEntityTooLarge
+		}
+		metrics.CheckRequestsTotal.WithLabelValues(strconv.Itoa(status)).Inc()
+		writeError(w, status, err.Error())
 		return
 	}
 
@@ -395,6 +400,9 @@ func readCheckRequest(r *http.Request, max int64) (diff []byte, deep bool, err e
 	case "application/json":
 		var req apitypes.CheckRequest
 		if err := json.NewDecoder(body).Decode(&req); err != nil {
+			if e := tooLarge(err, max); e != nil {
+				return nil, false, e
+			}
 			return nil, false, &httpError{"invalid JSON body: " + err.Error()}
 		}
 		if req.Diff == "" {
@@ -404,6 +412,9 @@ func readCheckRequest(r *http.Request, max int64) (diff []byte, deep bool, err e
 	case "", "text/x-diff", "text/plain", "application/x-patch":
 		b, err := io.ReadAll(body)
 		if err != nil {
+			if e := tooLarge(err, max); e != nil {
+				return nil, false, e
+			}
 			return nil, false, &httpError{"reading body: " + err.Error()}
 		}
 		if len(b) == 0 {
@@ -418,6 +429,24 @@ func readCheckRequest(r *http.Request, max int64) (diff []byte, deep bool, err e
 type httpError struct{ msg string }
 
 func (e *httpError) Error() string { return e.msg }
+
+// tooLargeError marks a body over server.max_body_bytes. Check answers
+// it with 413, which callers read as "split the diff", not "retry".
+type tooLargeError struct{ limit int64 }
+
+func (e *tooLargeError) Error() string {
+	return "request body exceeds " + strconv.FormatInt(e.limit, 10) + " bytes"
+}
+
+// tooLarge returns a tooLargeError when err is, or wraps, the
+// MaxBytesReader limit error, and nil otherwise.
+func tooLarge(err error, limit int64) error {
+	var mbe *http.MaxBytesError
+	if errors.As(err, &mbe) {
+		return &tooLargeError{limit: mbe.Limit}
+	}
+	return nil
+}
 
 func writeJSON(w http.ResponseWriter, status int, body any) {
 	w.Header().Set("Content-Type", "application/json")
