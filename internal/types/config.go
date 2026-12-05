@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"regexp"
 	"runtime"
 	"strings"
 	"time"
@@ -254,6 +255,9 @@ type FingerprintConfig struct {
 	Version string
 }
 
+// fingerprintVersionRE keeps the version safe to print in a fingerprint.
+var fingerprintVersionRE = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
+
 // MinFingerprintKeyBytes is the shortest key accepted.
 const MinFingerprintKeyBytes = 32
 
@@ -495,7 +499,7 @@ func readTailscaleConfig() TailscaleConfig {
 
 func readFingerprintConfig() FingerprintConfig {
 	return FingerprintConfig{
-		Key:     []byte(viper.GetString("fingerprint.key")),
+		Key:     []byte(strings.TrimSpace(viper.GetString("fingerprint.key"))),
 		Version: viper.GetString("fingerprint.version"),
 	}
 }
@@ -571,6 +575,8 @@ func validateConfig(cfg *Config) error {
 		}
 		if cfg.Fingerprint.Version == "" {
 			errs = append(errs, "fingerprint.version is required when fingerprint.key is set")
+		} else if !fingerprintVersionRE.MatchString(cfg.Fingerprint.Version) {
+			errs = append(errs, fmt.Sprintf("fingerprint.version %q must match %s", cfg.Fingerprint.Version, fingerprintVersionRE))
 		}
 	}
 
@@ -598,9 +604,10 @@ func validateConfig(cfg *Config) error {
 }
 
 // ValidateAuthKeyNotInFile rejects YAML files that embed
-// `tailscale.auth_key` or `fingerprint.key` as a literal value. The design requires the
-// auth key to come from the environment (ATALAIA_TAILSCALE_AUTH_KEY)
-// only — keys in config files leak into version control and backups.
+// `tailscale.auth_key` or `fingerprint.key` as a literal value. Both
+// must come from the environment (ATALAIA_TAILSCALE_AUTH_KEY,
+// ATALAIA_FINGERPRINT_KEY) only: keys in config files leak into
+// version control and backups.
 // path may be empty (no file) in which case this is a no-op.
 func ValidateAuthKeyNotInFile(path string) error {
 	if path == "" {

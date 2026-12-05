@@ -345,3 +345,42 @@ func TestFingerprintKeyOnlyFromEnv(t *testing.T) {
 		t.Error("the error repeats the key")
 	}
 }
+
+func TestFingerprintKeyNewlineTrimmed(t *testing.T) {
+	key := "0123456789abcdef0123456789abcdef"
+	load := func(v string) (*Config, error) {
+		resetViper()
+		t.Setenv("ATALAIA_FINGERPRINT_KEY", v)
+		if err := ReadViperConfig("testdata/minimal.yaml", true); err != nil {
+			t.Fatalf("ReadViperConfig: %v", err)
+		}
+		return GetConfig()
+	}
+	if _, err := load(key[:31] + "\n"); err == nil || !strings.Contains(err.Error(), "fingerprint.key") {
+		t.Fatalf("31 bytes plus a newline must be refused, got %v", err)
+	}
+	plain, err := load(key)
+	if err != nil {
+		t.Fatalf("plain key: %v", err)
+	}
+	nl, err := load(key + "\n")
+	if err != nil {
+		t.Fatalf("key with newline: %v", err)
+	}
+	if string(nl.Fingerprint.Key) != string(plain.Fingerprint.Key) {
+		t.Error("a trailing newline changed the key")
+	}
+}
+
+func TestFingerprintVersionCharset(t *testing.T) {
+	resetViper()
+	t.Setenv("ATALAIA_FINGERPRINT_KEY", "0123456789abcdef0123456789abcdef")
+	t.Setenv("ATALAIA_FINGERPRINT_VERSION", "v 1/x")
+	if err := ReadViperConfig("testdata/minimal.yaml", true); err != nil {
+		t.Fatalf("ReadViperConfig: %v", err)
+	}
+	_, err := GetConfig()
+	if err == nil || !strings.Contains(err.Error(), "fingerprint.version") {
+		t.Fatalf("want an error naming fingerprint.version, got %v", err)
+	}
+}
