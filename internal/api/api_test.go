@@ -658,10 +658,16 @@ func newDeepTestServer(t *testing.T, deep DeepScanner) *httptest.Server {
 
 func newDeepReviewTestServer(t *testing.T, deep DeepScanner, adj *fakeAdjudicator, review bool) *httptest.Server {
 	t.Helper()
+	return newDeepFingerprintTestServer(t, deep, adj, review, types.FingerprintConfig{})
+}
+
+func newDeepFingerprintTestServer(t *testing.T, deep DeepScanner, adj *fakeAdjudicator, review bool, fp types.FingerprintConfig) *httptest.Server {
+	t.Helper()
 	cfg := &types.Config{
-		Server:    types.ServerConfig{MaxBodyBytes: 1 << 20},
-		Detectors: types.DetectorsConfig{Enabled: []string{"gitleaks"}},
-		LLM:       types.LLMConfig{Model: "test-model", DeepScan: types.DeepScanConfig{Review: review}},
+		Fingerprint: fp,
+		Server:      types.ServerConfig{MaxBodyBytes: 1 << 20},
+		Detectors:   types.DetectorsConfig{Enabled: []string{"gitleaks"}},
+		LLM:         types.LLMConfig{Model: "test-model", DeepScan: types.DeepScanConfig{Review: review}},
 	}
 	g, err := detector.NewGitleaks(cfg.Detectors.Gitleaks)
 	if err != nil {
@@ -1072,6 +1078,20 @@ func deepURLCandidate() *fakeDeepScanner {
 		Calls:      1,
 		Windows:    1,
 	}}
+}
+
+func TestCheck_DeepDiscoveryCarriesFingerprint(t *testing.T) {
+	key := []byte("0123456789abcdef0123456789abcdef")
+	srv := newDeepFingerprintTestServer(t, deepURLCandidate(), &fakeAdjudicator{}, false, types.FingerprintConfig{Key: key, Version: "v1"})
+	defer srv.Close()
+
+	_, resp := postDeepCheck(t, srv, apiDeepDiff, true)
+	if len(resp.Discoveries) != 1 {
+		t.Fatalf("want one discovery, got %+v", resp.Discoveries)
+	}
+	if resp.Discoveries[0].Fingerprint == "" {
+		t.Error("a deep discovery must carry a fingerprint when a key is set")
+	}
 }
 
 func TestCheck_DeepReviewDismissalDropsDiscovery(t *testing.T) {

@@ -400,7 +400,7 @@ func readCheckRequest(r *http.Request, max int64) (diff []byte, deep bool, err e
 	case "application/json":
 		var req apitypes.CheckRequest
 		if err := json.NewDecoder(body).Decode(&req); err != nil {
-			if e := tooLarge(err, max); e != nil {
+			if e := tooLarge(err); e != nil {
 				return nil, false, e
 			}
 			return nil, false, &httpError{"invalid JSON body: " + err.Error()}
@@ -412,7 +412,7 @@ func readCheckRequest(r *http.Request, max int64) (diff []byte, deep bool, err e
 	case "", "text/x-diff", "text/plain", "application/x-patch":
 		b, err := io.ReadAll(body)
 		if err != nil {
-			if e := tooLarge(err, max); e != nil {
+			if e := tooLarge(err); e != nil {
 				return nil, false, e
 			}
 			return nil, false, &httpError{"reading body: " + err.Error()}
@@ -440,7 +440,7 @@ func (e *tooLargeError) Error() string {
 
 // tooLarge returns a tooLargeError when err is, or wraps, the
 // MaxBytesReader limit error, and nil otherwise.
-func tooLarge(err error, limit int64) error {
+func tooLarge(err error) error {
 	var mbe *http.MaxBytesError
 	if errors.As(err, &mbe) {
 		return &tooLargeError{limit: mbe.Limit}
