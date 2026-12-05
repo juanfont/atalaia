@@ -10,6 +10,9 @@ type Verdict struct {
 	Confidence   float64     `json:"confidence"`
 	Reason       string      `json:"reason"`
 	Detections   []Detection `json:"detections"`
+	// Fingerprint is keyed and opaque: only equal values match, and
+	// nothing can be read back from it. Absent without a configured key.
+	Fingerprint string `json:"fingerprint,omitempty"`
 }
 
 // Detection is the audit trail of which raw detectors fired for one
@@ -37,6 +40,9 @@ type Discovery struct {
 	Kind         string  `json:"kind"`
 	Confidence   float64 `json:"confidence"`
 	Reason       string  `json:"reason"`
+	// Fingerprint is keyed and opaque: only equal values match, and
+	// nothing can be read back from it. Absent without a configured key.
+	Fingerprint string `json:"fingerprint,omitempty"`
 }
 
 // Discovery kinds.

@@ -4,6 +4,13 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versioning: [S
 
 ## [Unreleased]
 
+### Added
+
+- **Verdicts and discoveries carry a `fingerprint`.** A keyed HMAC of the
+  matched value, so one secret can be followed across files and commits
+  while the `id` stays per location. It is absent unless a key is
+  configured.
+
 ## [0.9.2], 2026-11-05
 
 ### Fixed

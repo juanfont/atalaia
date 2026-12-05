@@ -15,6 +15,7 @@ import (
 	"github.com/juanfont/atalaia/apitypes"
 	"github.com/juanfont/atalaia/internal/audit"
 	"github.com/juanfont/atalaia/internal/detector"
+	"github.com/juanfont/atalaia/internal/fingerprint"
 	"github.com/juanfont/atalaia/internal/llm"
 	"github.com/juanfont/atalaia/internal/metrics"
 	"github.com/juanfont/atalaia/internal/redact"
@@ -79,7 +80,10 @@ func (a *App) Check(w http.ResponseWriter, r *http.Request) {
 		metrics.CheckDurationSeconds.WithLabelValues("llm").Observe(result.LLMLatency.Seconds())
 	}
 
-	verdicts := mergeVerdicts(deduped, result.Verdicts)
+	fp := func(v string) string {
+		return fingerprint.Of(a.config.Fingerprint.Key, a.config.Fingerprint.Version, v)
+	}
+	verdicts := mergeVerdicts(deduped, result.Verdicts, fp)
 	confirmed, dismissed, unreviewed := countVerdicts(verdicts)
 	metrics.VerdictsTotal.WithLabelValues(apitypes.VerdictConfirmed).Add(float64(confirmed))
 	metrics.VerdictsTotal.WithLabelValues(apitypes.VerdictDismissed).Add(float64(dismissed))
@@ -131,7 +135,7 @@ func (a *App) Check(w http.ResponseWriter, r *http.Request) {
 					grounded = a.reviewDiscoveries(r.Context(), reqID, diff, grounded, deepStats)
 				}
 				deepRaw = grounded
-				discoveries = convertDiscoveries(grounded)
+				discoveries = convertDiscoveries(grounded, fp)
 				deepStats.Discovered = len(discoveries)
 				metrics.DeepDiscoveriesTotal.Add(float64(len(discoveries)))
 			}
@@ -316,7 +320,7 @@ func (a *App) writeAudit(reqID string, r *http.Request, diff []byte, raw []detec
 // one verdict per finding, so missing entries fall through to the
 // safe-fallback shape — this should not happen in practice, but the
 // API contract still demands a verdict per finding.
-func mergeVerdicts(deduped []detector.DedupedFinding, decisions []llm.Verdict) []apitypes.Verdict {
+func mergeVerdicts(deduped []detector.DedupedFinding, decisions []llm.Verdict, fp func(string) string) []apitypes.Verdict {
 	byID := make(map[string]llm.Verdict, len(decisions))
 	for _, v := range decisions {
 		byID[v.FindingID] = v
@@ -343,8 +347,9 @@ func mergeVerdicts(deduped []detector.DedupedFinding, decisions []llm.Verdict) [
 			// The model's reason occasionally quotes the matched value
 			// verbatim; scrub it so the raw secret never leaves in the
 			// explanation (the preview is the only value we surface).
-			Reason:     redact.Scrub(v.Reason, d.Match),
-			Detections: convertDetections(d.Detections),
+			Reason:      redact.Scrub(v.Reason, d.Match),
+			Detections:  convertDetections(d.Detections),
+			Fingerprint: fp(d.Match),
 		})
 	}
 	return out
@@ -446,7 +451,7 @@ func deepStatusForLog(ds *apitypes.DeepScanStats) string {
 
 // convertDiscoveries maps grounded discoveries to the wire shape. The
 // raw Match never crosses this boundary: only the preview does.
-func convertDiscoveries(in []llm.Discovery) []apitypes.Discovery {
+func convertDiscoveries(in []llm.Discovery, fp func(string) string) []apitypes.Discovery {
 	if len(in) == 0 {
 		return nil
 	}
@@ -460,6 +465,7 @@ func convertDiscoveries(in []llm.Discovery) []apitypes.Discovery {
 			Kind:         d.Kind,
 			Confidence:   d.Confidence,
 			Reason:       d.Reason,
+			Fingerprint:  fp(d.Match),
 		}
 	}
 	return out

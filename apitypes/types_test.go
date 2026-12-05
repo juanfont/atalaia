@@ -204,3 +204,21 @@ func TestDeepScanStats_StatusIsAlwaysPresent(t *testing.T) {
 		t.Errorf("reason must be omitted when empty: %s", b)
 	}
 }
+
+// TestFingerprintOmittedWhenEmpty keeps responses without a configured
+// key byte-identical to what earlier versions returned.
+func TestFingerprintOmittedWhenEmpty(t *testing.T) {
+	for _, v := range []any{Verdict{}, Discovery{}} {
+		b, err := json.Marshal(v)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(b), "fingerprint") {
+			t.Errorf("%T encodes a fingerprint when empty: %s", v, b)
+		}
+	}
+	b, _ := json.Marshal(Verdict{Fingerprint: "v1:abc"})
+	if !strings.Contains(string(b), `"fingerprint":"v1:abc"`) {
+		t.Errorf("fingerprint missing: %s", b)
+	}
+}

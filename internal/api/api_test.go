@@ -16,6 +16,7 @@ import (
 
 	"github.com/gorilla/mux"
 	"github.com/juanfont/atalaia/apitypes"
+	"github.com/juanfont/atalaia/internal/audit"
 	"github.com/juanfont/atalaia/internal/detector"
 	"github.com/juanfont/atalaia/internal/llm"
 	"github.com/juanfont/atalaia/internal/types"
@@ -87,10 +88,20 @@ func newTestServer(t *testing.T, adj Adjudicator) *httptest.Server {
 
 func newTestServerWithReachability(t *testing.T, adj Adjudicator, r Reachability) *httptest.Server {
 	t.Helper()
+	return newTestServerWith(t, adj, r, nil, nil)
+}
+
+// newTestServerWith lets a test adjust the config and supply an audit
+// writer before the app is built.
+func newTestServerWith(t *testing.T, adj Adjudicator, r Reachability, tweak func(*types.Config), aw audit.Writer) *httptest.Server {
+	t.Helper()
 	cfg := &types.Config{
 		Server:    types.ServerConfig{MaxBodyBytes: 1 << 20},
 		Detectors: types.DetectorsConfig{Enabled: []string{"gitleaks"}},
 		LLM:       types.LLMConfig{Model: "test-model"},
+	}
+	if tweak != nil {
+		tweak(cfg)
 	}
 	g, err := detector.NewGitleaks(cfg.Detectors.Gitleaks)
 	if err != nil {
@@ -103,6 +114,7 @@ func newTestServerWithReachability(t *testing.T, adj Adjudicator, r Reachability
 		Detectors:    []detector.Detector{g},
 		Adjudicator:  adj,
 		Reachability: r,
+		Audit:        aw,
 		Version:      "test",
 		Router:       router,
 	}); err != nil {
@@ -1161,5 +1173,104 @@ func TestCheck_DeepReviewOffSkipsReview(t *testing.T) {
 	_, resp := postDeepCheck(t, srv, apiDeepDiff, true)
 	if len(adj.reviewed) != 0 || len(resp.Discoveries) != 1 {
 		t.Errorf("review off must report grounded discoveries unreviewed: reviewed=%d discoveries=%d", len(adj.reviewed), len(resp.Discoveries))
+	}
+}
+
+const fingerprintTestKey = "0123456789abcdef0123456789abcdef"
+
+// fingerprintDiff adds the same AWS key in two files.
+const fingerprintDiff = `diff --git a/a.env b/a.env
+index aaaaaaa..bbbbbbb 100644
+--- a/a.env
++++ b/a.env
+@@ -1,2 +1,3 @@
+ A=1
+ B=2
++AWS_KEY="AKIAIOSFODNN7ABCDEFG"
+diff --git a/b/c.yml b/b/c.yml
+index aaaaaaa..bbbbbbb 100644
+--- a/b/c.yml
++++ b/b/c.yml
+@@ -8,2 +8,3 @@
+ x: 1
+ y: 2
++aws_key: "AKIAIOSFODNN7ABCDEFG"
+`
+
+func postFingerprintDiff(t *testing.T, srv *httptest.Server) ([]byte, apitypes.CheckResponse) {
+	t.Helper()
+	resp, err := http.Post(srv.URL+"/check", "text/x-diff", strings.NewReader(fingerprintDiff))
+	if err != nil {
+		t.Fatalf("POST /check: %v", err)
+	}
+	defer resp.Body.Close()
+	raw, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status=%d body=%s", resp.StatusCode, raw)
+	}
+	var out apitypes.CheckResponse
+	if err := json.Unmarshal(raw, &out); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	return raw, out
+}
+
+func TestCheck_FingerprintSameValueTwoPlaces(t *testing.T) {
+	srv := newTestServerWith(t, &fakeAdjudicator{}, fakeReachability{ready: true}, func(c *types.Config) {
+		c.Fingerprint = types.FingerprintConfig{Key: []byte(fingerprintTestKey), Version: "v1"}
+	}, nil)
+	defer srv.Close()
+
+	_, out := postFingerprintDiff(t, srv)
+	if len(out.Verdicts) != 2 {
+		t.Fatalf("got %d verdicts, want 2: %+v", len(out.Verdicts), out.Verdicts)
+	}
+	a, b := out.Verdicts[0], out.Verdicts[1]
+	if a.ID == b.ID {
+		t.Errorf("ids equal: %q", a.ID)
+	}
+	if a.Fingerprint == "" || a.Fingerprint != b.Fingerprint {
+		t.Errorf("fingerprints %q and %q, want equal and non-empty", a.Fingerprint, b.Fingerprint)
+	}
+}
+
+func TestCheck_NoKeyNoFingerprint(t *testing.T) {
+	srv := newTestServer(t, &fakeAdjudicator{})
+	defer srv.Close()
+
+	raw, out := postFingerprintDiff(t, srv)
+	if len(out.Verdicts) == 0 {
+		t.Fatal("no verdicts")
+	}
+	if strings.Contains(string(raw), `"fingerprint"`) {
+		t.Errorf("response has a fingerprint key without a configured key: %s", raw)
+	}
+}
+
+func TestCheck_FingerprintNotInAudit(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "audit.jsonl")
+	aw, err := audit.New(types.AuditConfig{Enabled: true, Path: path})
+	if err != nil {
+		t.Fatalf("audit: %v", err)
+	}
+	srv := newTestServerWith(t, &fakeAdjudicator{}, fakeReachability{ready: true}, func(c *types.Config) {
+		c.Fingerprint = types.FingerprintConfig{Key: []byte(fingerprintTestKey), Version: "v1"}
+		c.Observability.Audit = types.AuditConfig{Enabled: true, Path: path}
+	}, aw)
+	defer srv.Close()
+
+	_, out := postFingerprintDiff(t, srv)
+	fp := out.Verdicts[0].Fingerprint
+	if fp == "" {
+		t.Fatal("no fingerprint in the response")
+	}
+	logged, err := os.ReadFile(path)
+	if err != nil || len(logged) == 0 {
+		t.Fatalf("audit log: %v (%d bytes)", err, len(logged))
+	}
+	for _, bad := range []string{"fingerprint", fp, fingerprintTestKey, "AKIAIOSFODNN7ABCDEFG"} {
+		if strings.Contains(string(logged), bad) {
+			t.Errorf("audit line contains %q", bad)
+		}
 	}
 }
