@@ -72,10 +72,10 @@ const LegacyClientName = "legacy"
 // every name maps to a distinct environment variable.
 var clientNameRE = regexp.MustCompile(`^[a-z0-9]+(-[a-z0-9]+)*$`)
 
-// MaxClientNameLen caps names. A hex token (openssl rand -hex 32) fits
+// MaxClientNameLen caps names below the shortest token. A hex token fits
 // clientNameRE, and a valid name is printed in errors and logs, so a
 // token pasted as a name must fail validation and stay unprinted.
-const MaxClientNameLen = 32
+const MaxClientNameLen = MinClientTokenBytes - 1
 
 func validClientName(name string) bool {
 	return len(name) <= MaxClientNameLen && clientNameRE.MatchString(name)

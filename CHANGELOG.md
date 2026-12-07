@@ -14,8 +14,8 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versioning: [S
   callers by name; each token comes from `ATALAIA_CLIENT_<NAME>_TOKEN`
   only, and a token in the YAML or under 32 bytes is refused at startup.
   A `server.auth_token` under 32 bytes still works, with a warning.
-  Client names are at most 32 characters, so a hex token pasted as a
-  name is refused, and an invalid name is never printed.
+  Client names are at most 31 characters, shorter than any token, so a
+  hex token pasted as a name is refused, and an invalid name is never printed.
   A client entry in the YAML takes only `name` and `fingerprints`; any
   other key, whatever its spelling, is refused. A config file that
   doesn't parse, or whose shape can't be read for secrets, is refused

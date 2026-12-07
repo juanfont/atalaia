@@ -625,8 +625,10 @@ func TestClientNameLengthCapped(t *testing.T) {
 		t.Errorf("want a refusal without the name, got %v", err)
 	}
 
-	if !validClientName(strings.Repeat("a", 32)) || validClientName(strings.Repeat("a", 33)) {
-		t.Error("names must be accepted up to 32 characters and refused past it")
+	// A name as long as the shortest token is refused, so no valid token
+	// (openssl rand -hex 16 is 32 characters) passes as a name.
+	if !validClientName(strings.Repeat("a", MinClientTokenBytes-1)) || validClientName(strings.Repeat("a", MinClientTokenBytes)) {
+		t.Errorf("names must be shorter than %d characters, the shortest token", MinClientTokenBytes)
 	}
 }
 
