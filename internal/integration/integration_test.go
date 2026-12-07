@@ -36,6 +36,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/juanfont/atalaia/internal/detector"
 )
 
 func findingID(file string, line int, match string) string {
@@ -166,7 +168,7 @@ func TestIntegrationCorpus(t *testing.T) {
 						i+1, resp.Stats.Confirmed, *fx.MaxConfirmed)
 				}
 				for _, ex := range fx.Expectations {
-					v, ok := findVerdict(resp.Verdicts, ex.Match)
+					v, ok := findVerdict(resp.Verdicts, diff, ex.Match)
 					if !ok {
 						// Hard fail: the detector did not flag what the
 						// fixture expects. The corpus starts from a
@@ -191,7 +193,7 @@ func TestIntegrationCorpus(t *testing.T) {
 				}
 
 				if fx.Deep {
-					dHits, dTotal := gradeDiscoveries(t, i+1, fx, resp)
+					dHits, dTotal := gradeDiscoveries(t, i+1, fx, diff, resp)
 					fHits += dHits
 					fTotal += dTotal
 				}
@@ -313,7 +315,7 @@ func minFixtureAgreement(t *testing.T) float64 {
 // broken deep read still tanks the corpus floor. A false alarm stays a
 // hard failure: noise in this channel is what makes it not worth
 // reading, and we measured zero.
-func gradeDiscoveries(t *testing.T, run int, fx fixture, resp *checkResponse) (hits, total int) {
+func gradeDiscoveries(t *testing.T, run int, fx fixture, diff []byte, resp *checkResponse) (hits, total int) {
 	t.Helper()
 
 	ds := resp.Stats.DeepScan
@@ -348,7 +350,7 @@ func gradeDiscoveries(t *testing.T, run int, fx fixture, resp *checkResponse) (h
 
 	for _, want := range fx.ExpectDiscoveries {
 		total++
-		d, ok := findDiscovery(resp.Discoveries, want)
+		d, ok := findDiscovery(resp.Discoveries, diff, want)
 		if !ok {
 			t.Logf("run %d: MISS expected discovery %s (the secret no detector flags went unmentioned)",
 				run, describeExpectation(want))
@@ -365,7 +367,7 @@ func gradeDiscoveries(t *testing.T, run int, fx fixture, resp *checkResponse) (h
 // findDiscovery locates a discovery matching the expectation. File+line
 // wins when given; otherwise it falls back to preview-shape matching on
 // the raw value, the same way the verdict path does.
-func findDiscovery(discoveries []discovery, want discoveryExpectation) (discovery, bool) {
+func findDiscovery(discoveries []discovery, diff []byte, want discoveryExpectation) (discovery, bool) {
 	if want.File != "" {
 		for _, d := range discoveries {
 			if d.File == want.File && (want.Line == 0 || d.Line == want.Line) {
@@ -374,8 +376,10 @@ func findDiscovery(discoveries []discovery, want discoveryExpectation) (discover
 		}
 		return discovery{}, false
 	}
+	file, line := detector.LocateInDiff(diff, want.Match)
 	for _, d := range discoveries {
-		if d.MatchPreview == want.Match || previewMatches(d.MatchPreview, want.Match) {
+		if d.MatchPreview == want.Match || previewMatches(d.MatchPreview, want.Match) ||
+			bareMaskAt(d.MatchPreview, d.File, d.Line, file, line) {
 			return d, true
 		}
 	}
@@ -409,7 +413,7 @@ func isGapFill(v verdict) bool {
 // match shapes (some emit just the secret, some the surrounding
 // "key = value" line, gitleaks emits the secret group), so we try a
 // few shapes.
-func findVerdict(verdicts []verdict, raw string) (verdict, bool) {
+func findVerdict(verdicts []verdict, diff []byte, raw string) (verdict, bool) {
 	// 1. exact match against preview (only true when raw is short
 	// enough not to be redacted, e.g. short tokens)
 	for _, v := range verdicts {
@@ -425,7 +429,21 @@ func findVerdict(verdicts []verdict, raw string) (verdict, bool) {
 			return v, true
 		}
 	}
+	// 3. A bare "****" says nothing about the value: match it by where
+	// raw sits in the diff.
+	file, line := detector.LocateInDiff(diff, raw)
+	for _, v := range verdicts {
+		if bareMaskAt(v.MatchPreview, v.File, v.Line, file, line) {
+			return v, true
+		}
+	}
 	return verdict{}, false
+}
+
+// bareMaskAt reports whether a bare "****" preview sits at the location
+// a raw value was found in the diff. An unlocated value matches nothing.
+func bareMaskAt(preview, file string, line int, wantFile string, wantLine int) bool {
+	return preview == "****" && wantFile != "" && file == wantFile && line == wantLine
 }
 
 func previewMatches(preview, raw string) bool {
@@ -437,7 +455,8 @@ func previewMatches(preview, raw string) bool {
 	head := preview[:idx]
 	tail := preview[idx+len(mask):]
 	if head == "" && tail == "" {
-		return raw != ""
+		// A bare mask fits any value; callers match it by location.
+		return false
 	}
 	if !strings.HasPrefix(raw, head) {
 		return false
