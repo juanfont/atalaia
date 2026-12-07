@@ -59,6 +59,11 @@ type ClientConfig struct {
 	Fingerprints bool
 }
 
+// MinClientTokenBytes is the shortest client token accepted: 256 bits,
+// as from `openssl rand -base64 32`. server.auth_token predates it and
+// only warns.
+const MinClientTokenBytes = 32
+
 // LegacyClientName names the caller authenticated by server.auth_token.
 // It is reserved so no declared client can take it.
 const LegacyClientName = "legacy"
@@ -414,6 +419,9 @@ func GetConfig() (*Config, error) {
 	if err := validateConfig(cfg); err != nil {
 		return nil, err
 	}
+	if n := len(cfg.Server.AuthToken); n > 0 && n < MinClientTokenBytes {
+		log.Warn().Msgf("server.auth_token is %d bytes, under the %d a client token needs; replace it with a named client under server.clients", n, MinClientTokenBytes)
+	}
 	return cfg, nil
 }
 
@@ -735,6 +743,10 @@ func validateClients(s ServerConfig) []string {
 		names[c.Name] = true
 		if c.Token == "" {
 			errs = append(errs, fmt.Sprintf("server.clients: %s is empty or unset for client %q", ClientTokenEnv(c.Name), c.Name))
+			continue
+		}
+		if len(c.Token) < MinClientTokenBytes {
+			errs = append(errs, fmt.Sprintf("server.clients: %s must be at least %d bytes, got %d", ClientTokenEnv(c.Name), MinClientTokenBytes, len(c.Token)))
 			continue
 		}
 		if other, ok := byToken[c.Token]; ok {

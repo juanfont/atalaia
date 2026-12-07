@@ -208,7 +208,7 @@ ATALAIA_CLIENT_GITLAB_WATCHER_TOKEN=...
 ATALAIA_CLIENT_CI_TOKEN=...
 ```
 
-Generate each token with, for example, `openssl rand -base64 32`. Startup refuses a declared client without a token, a token in the YAML, a repeated name and two callers sharing a token. Logs and audit entries name the client. `ATALAIA_SERVER_AUTH_TOKEN` still works as the client `legacy`, without fingerprints: move callers off it one at a time.
+Generate each token with, for example, `openssl rand -base64 32`. Startup refuses a declared client without a token or with one under 32 bytes, a token in the YAML, a repeated name and two callers sharing a token. Logs and audit entries name the client. `ATALAIA_SERVER_AUTH_TOKEN` still works as the client `legacy`, without fingerprints, and only warns at startup when it is under 32 bytes: move callers off it one at a time.
 
 ```http
 POST /check HTTP/1.1

@@ -1,10 +1,13 @@
 package types
 
 import (
+	"bytes"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/rs/zerolog"
+	"github.com/rs/zerolog/log"
 	"github.com/spf13/viper"
 )
 
@@ -399,15 +402,15 @@ func loadClients(t *testing.T, file string, env map[string]string) (*Config, err
 
 func TestClientsFromYAMLAndEnv(t *testing.T) {
 	cfg, err := loadClients(t, "testdata/clients.yaml", map[string]string{
-		"ATALAIA_CLIENT_PANOPTICON_TOKEN":     "panopticon-token\n",
-		"ATALAIA_CLIENT_GITLAB_WATCHER_TOKEN": "watcher-token",
+		"ATALAIA_CLIENT_PANOPTICON_TOKEN":     "panopticon-token-0123456789abcdef\n",
+		"ATALAIA_CLIENT_GITLAB_WATCHER_TOKEN": "watcher-token-0123456789abcdefghi",
 	})
 	if err != nil {
 		t.Fatalf("GetConfig: %v", err)
 	}
 	want := []ClientConfig{
-		{Name: "panopticon", Token: "panopticon-token", Fingerprints: true},
-		{Name: "gitlab-watcher", Token: "watcher-token", Fingerprints: false},
+		{Name: "panopticon", Token: "panopticon-token-0123456789abcdef", Fingerprints: true},
+		{Name: "gitlab-watcher", Token: "watcher-token-0123456789abcdefghi", Fingerprints: false},
 	}
 	if len(cfg.Server.Clients) != len(want) {
 		t.Fatalf("got %d clients, want %d", len(cfg.Server.Clients), len(want))
@@ -432,7 +435,7 @@ func TestClientsNoneDeclared(t *testing.T) {
 
 func TestClientTokenMissingRefused(t *testing.T) {
 	_, err := loadClients(t, "testdata/clients.yaml", map[string]string{
-		"ATALAIA_CLIENT_PANOPTICON_TOKEN":     "panopticon-token",
+		"ATALAIA_CLIENT_PANOPTICON_TOKEN":     "panopticon-token-0123456789abcdef",
 		"ATALAIA_CLIENT_GITLAB_WATCHER_TOKEN": "  ",
 	})
 	if err == nil || !strings.Contains(err.Error(), "ATALAIA_CLIENT_GITLAB_WATCHER_TOKEN") {
@@ -442,7 +445,7 @@ func TestClientTokenMissingRefused(t *testing.T) {
 
 func TestClientDuplicateNamesRefused(t *testing.T) {
 	_, err := loadClients(t, "testdata/clients-duplicate.yaml", map[string]string{
-		"ATALAIA_CLIENT_PANOPTICON_TOKEN": "panopticon-token",
+		"ATALAIA_CLIENT_PANOPTICON_TOKEN": "panopticon-token-0123456789abcdef",
 	})
 	if err == nil || !strings.Contains(err.Error(), "duplicate") {
 		t.Fatalf("want a duplicate-name error, got %v", err)
@@ -451,7 +454,7 @@ func TestClientDuplicateNamesRefused(t *testing.T) {
 
 func TestClientBadNameRefused(t *testing.T) {
 	_, err := loadClients(t, "testdata/clients-bad-name.yaml", map[string]string{
-		"ATALAIA_CLIENT_GITLAB_WATCHER_TOKEN": "watcher-token",
+		"ATALAIA_CLIENT_GITLAB_WATCHER_TOKEN": "watcher-token-0123456789abcdefghi",
 	})
 	if err == nil || !strings.Contains(err.Error(), "Gitlab_Watcher") {
 		t.Fatalf("want an error naming the bad client name, got %v", err)
@@ -460,7 +463,7 @@ func TestClientBadNameRefused(t *testing.T) {
 
 func TestClientReservedNameRefused(t *testing.T) {
 	_, err := loadClients(t, "testdata/clients-reserved-name.yaml", map[string]string{
-		"ATALAIA_CLIENT_LEGACY_TOKEN": "legacy-token",
+		"ATALAIA_CLIENT_LEGACY_TOKEN": "legacy-token-0123456789abcdefghijk",
 	})
 	if err == nil || !strings.Contains(err.Error(), "reserved") {
 		t.Fatalf("want a reserved-name error, got %v", err)
@@ -470,13 +473,13 @@ func TestClientReservedNameRefused(t *testing.T) {
 func TestClientSharedTokenRefused(t *testing.T) {
 	for name, env := range map[string]map[string]string{
 		"two clients": {
-			"ATALAIA_CLIENT_PANOPTICON_TOKEN":     "same-token",
-			"ATALAIA_CLIENT_GITLAB_WATCHER_TOKEN": "same-token",
+			"ATALAIA_CLIENT_PANOPTICON_TOKEN":     "same-token-0123456789abcdefghijklm",
+			"ATALAIA_CLIENT_GITLAB_WATCHER_TOKEN": "same-token-0123456789abcdefghijklm",
 		},
 		"client and auth_token": {
-			"ATALAIA_CLIENT_PANOPTICON_TOKEN":     "same-token",
-			"ATALAIA_CLIENT_GITLAB_WATCHER_TOKEN": "watcher-token",
-			"ATALAIA_SERVER_AUTH_TOKEN":           "same-token",
+			"ATALAIA_CLIENT_PANOPTICON_TOKEN":     "same-token-0123456789abcdefghijklm",
+			"ATALAIA_CLIENT_GITLAB_WATCHER_TOKEN": "watcher-token-0123456789abcdefghi",
+			"ATALAIA_SERVER_AUTH_TOKEN":           "same-token-0123456789abcdefghijklm",
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -484,7 +487,7 @@ func TestClientSharedTokenRefused(t *testing.T) {
 			if err == nil || !strings.Contains(err.Error(), "same token") {
 				t.Fatalf("want a shared-token error, got %v", err)
 			}
-			if strings.Contains(err.Error(), "same-token") {
+			if strings.Contains(err.Error(), "same-token-0123456789abcdefghijklm") {
 				t.Error("the error repeats the token")
 			}
 		})
@@ -504,5 +507,44 @@ func TestClientTokenOnlyFromEnv(t *testing.T) {
 func TestClientTokenEnv(t *testing.T) {
 	if got := ClientTokenEnv("gitlab-watcher"); got != "ATALAIA_CLIENT_GITLAB_WATCHER_TOKEN" {
 		t.Errorf("ClientTokenEnv = %q", got)
+	}
+}
+
+func TestClientShortTokenRefused(t *testing.T) {
+	_, err := loadClients(t, "testdata/clients.yaml", map[string]string{
+		"ATALAIA_CLIENT_PANOPTICON_TOKEN":     "panopticon-token-0123456789abcdef",
+		"ATALAIA_CLIENT_GITLAB_WATCHER_TOKEN": " short-watcher-token-0123456789 \n", // 30 bytes trimmed
+	})
+	if err == nil || !strings.Contains(err.Error(), "ATALAIA_CLIENT_GITLAB_WATCHER_TOKEN") || !strings.Contains(err.Error(), "32") {
+		t.Fatalf("want an error naming ATALAIA_CLIENT_GITLAB_WATCHER_TOKEN and 32 bytes, got %v", err)
+	}
+	if strings.Contains(err.Error(), "short-watcher-token") {
+		t.Error("the error repeats the token")
+	}
+}
+
+func TestShortAuthTokenWarns(t *testing.T) {
+	var logs bytes.Buffer
+	prev := log.Logger
+	log.Logger = zerolog.New(&logs)
+	t.Cleanup(func() { log.Logger = prev })
+
+	cfg, err := loadClients(t, "testdata/minimal.yaml", map[string]string{"ATALAIA_SERVER_AUTH_TOKEN": "short-legacy-token"})
+	if err != nil {
+		t.Fatalf("a short server.auth_token must still start: %v", err)
+	}
+	if cfg.Server.AuthToken != "short-legacy-token" {
+		t.Errorf("auth_token changed")
+	}
+	if !strings.Contains(logs.String(), "server.auth_token") || strings.Contains(logs.String(), "short-legacy-token") {
+		t.Errorf("want a warning naming server.auth_token without the token, got %q", logs.String())
+	}
+
+	logs.Reset()
+	if _, err := loadClients(t, "testdata/minimal.yaml", map[string]string{"ATALAIA_SERVER_AUTH_TOKEN": "long-legacy-token-0123456789abcdef"}); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(logs.String(), "server.auth_token") {
+		t.Errorf("a long token warned: %q", logs.String())
 	}
 }

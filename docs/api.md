@@ -25,7 +25,7 @@ When any token is configured, `/check` requires `Authorization: Bearer <token>`.
 
 Each caller is a named client with its own token:
 
-- `server.clients` in the YAML lists names and capabilities. Each token comes from `ATALAIA_CLIENT_<NAME>_TOKEN` only, the name upper-cased with hyphens as underscores (`gitlab-watcher` reads `ATALAIA_CLIENT_GITLAB_WATCHER_TOKEN`).
+- `server.clients` in the YAML lists names and capabilities. Each token comes from `ATALAIA_CLIENT_<NAME>_TOKEN` only, the name upper-cased with hyphens as underscores (`gitlab-watcher` reads `ATALAIA_CLIENT_GITLAB_WATCHER_TOKEN`). A token must be at least 32 bytes.
 - `server.auth_token` (`ATALAIA_SERVER_AUTH_TOKEN`) still works. Its caller is the client `legacy`.
 
 The client's name, never its token, goes into the request's log line and audit entry.
