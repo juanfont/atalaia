@@ -28,9 +28,13 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versioning: [S
 
 - **Shorter previews.** `match_preview` keeps a head and tail by length
   in characters: none under 16, two at each end from 16 to 23, four from
-  24. A 9-character password used to show 8 of its 9 characters. URL
-  previews also mask every query value (`?token=****&sig=****`), where
-  SAS tokens and webhook secrets live.
+  24. A 9-character password used to show 8 of its 9 characters. URLs
+  with credentials also mask every query value (`?token=****&sig=****`)
+  and drop the fragment. A URL without credentials that has a path
+  other than `/`, a query or a fragment previews as `scheme://host/****`,
+  since SAS tokens and webhook secrets live there; it used to show the
+  last four characters of the signature. A bare `scheme://host` or
+  `scheme://host/` is shown as is.
 
 ### Fixed
 

@@ -16,8 +16,10 @@ const mask = "****"
 
 // Preview returns a redacted view of a match. URL credentials with a
 // userinfo block are reshaped to "scheme://****:****@host/path", with
-// every query value masked too; everything else keeps a head and tail
-// that shrink with the value's length, down to nothing.
+// every query value masked too. A URL without userinfo keeps only
+// "scheme://host/****" when it has a path, query or fragment. Everything
+// else keeps a head and tail that shrink with the value's length, down
+// to nothing.
 func Preview(match string) string {
 	if match == "" {
 		return ""
@@ -35,8 +37,16 @@ func Preview(match string) string {
 
 func previewURL(match string) string {
 	u, err := url.Parse(match)
-	if err != nil || u.Scheme == "" || u.Host == "" || u.User == nil {
+	if err != nil || u.Scheme == "" || u.Host == "" {
 		return ""
+	}
+	if u.User == nil {
+		// SAS URLs and webhooks carry the secret in the path, the query
+		// or the fragment, and an id beside it: keep only scheme and host.
+		if (u.Path == "" || u.Path == "/") && u.RawQuery == "" && !u.ForceQuery && u.Fragment == "" {
+			return match
+		}
+		return u.Scheme + "://" + u.Host + "/" + mask
 	}
 	// Build the redacted form manually: net/url percent-encodes the
 	// mask characters when round-tripped through Userinfo.

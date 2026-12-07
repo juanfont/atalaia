@@ -128,6 +128,22 @@ func TestPreview_QuotedOrPaddedConnectionStrings(t *testing.T) {
 	}
 }
 
+func TestPreview_URLWithoutUserinfo(t *testing.T) {
+	for _, tc := range []struct{ in, want string }{
+		{"https://acct.blob.core.windows.net/c/b.txt?sv=2021-08-06&sig=Ab%2BcD9eF7gH5iJ3kL1", "https://acct.blob.core.windows.net/****"},
+		{"https://discord.com/api/webhooks/1234567890/Zq8Wm3Kp7Rt2Lx9VZq8Wm3Kp7Rt2Lx9V", "https://discord.com/****"},
+		{"https://hooks.example.com?token=Zq8Wm3Kp7Rt2Lx9V", "https://hooks.example.com/****"},
+		{"https://hooks.example.com/#Zq8Wm3Kp7Rt2Lx9V", "https://hooks.example.com/****"},
+		{`"https://discord.com/api/webhooks/1/Zq8Wm3Kp7Rt2Lx9V"`, "https://discord.com/****"},
+		{"https://hooks.example.com", "https://hooks.example.com"},
+		{"https://hooks.example.com/", "https://hooks.example.com/"},
+	} {
+		if got := Preview(tc.in); got != tc.want {
+			t.Errorf("Preview(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+}
+
 func TestPreview_MySQLDSN(t *testing.T) {
 	// Generic head/tail masking would reveal the entire two-character password.
 	if got := Preview("u:pw@tcp(db.internal:3306)/orders"); got != "****:****@tcp(db.internal:3306)/orders" {
