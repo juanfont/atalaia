@@ -446,7 +446,9 @@ func readClients() ([]ClientConfig, error) {
 		Fingerprints bool   `mapstructure:"fingerprints"`
 	}
 	if err := viper.UnmarshalKey("server.clients", &declared); err != nil {
-		return nil, fmt.Errorf("server.clients: %w", err)
+		// The decoder's error quotes the offending value, which may be a
+		// pasted token: say what is expected instead.
+		return nil, errors.New("server.clients: each entry takes name, a string, and fingerprints, true or false")
 	}
 	var out []ClientConfig
 	for _, d := range declared {
@@ -710,21 +712,32 @@ func ValidateAuthKeyNotInFile(path string) error {
 	}
 	// A client has a name and a capability in the file, nothing else:
 	// any other key, whatever its spelling, may be a token.
-	for _, c := range shape.Server.Clients {
-		name, _ := c["name"].(string)
+	// Neither the key nor an invalid name is printed: either may be a
+	// pasted token.
+	for i, c := range shape.Server.Clients {
 		for key := range c {
 			if key != "name" && key != "fingerprints" {
-				return fmt.Errorf("server.clients: client %q has key %q; a client takes only name and fingerprints, and its token comes from the environment (%s); not from %q", name, key, ClientTokenEnv(name), path)
+				return fmt.Errorf("server.clients[%d]: unexpected key; a client takes only name and fingerprints, and its token comes from the environment (%s), not from %q", i, clientTokenEnvFor(c["name"]), path)
 			}
 		}
 	}
 	return nil
 }
 
+// clientTokenEnvFor names a client's token variable from a raw YAML
+// name, or the pattern when the name is not a valid one and so may be
+// anything, a pasted token included.
+func clientTokenEnvFor(name any) string {
+	if n, ok := name.(string); ok && clientNameRE.MatchString(n) {
+		return ClientTokenEnv(n)
+	}
+	return "ATALAIA_CLIENT_<NAME>_TOKEN"
+}
+
 // validateClients refuses bad or duplicate names, missing tokens and a
 // token shared by two callers, which would make the caller's name, and
 // with it the fingerprint capability, ambiguous. Errors never print a
-// token.
+// token, nor a name that failed validation.
 func validateClients(s ServerConfig) []string {
 	var errs []string
 	names := map[string]bool{}
@@ -732,10 +745,11 @@ func validateClients(s ServerConfig) []string {
 	if s.AuthToken != "" {
 		byToken[s.AuthToken] = "server.auth_token"
 	}
-	for _, c := range s.Clients {
+	for i, c := range s.Clients {
 		switch {
 		case !clientNameRE.MatchString(c.Name):
-			errs = append(errs, fmt.Sprintf("server.clients: name %q must match %s", c.Name, clientNameRE))
+			// Not printed: an invalid name may be a pasted token.
+			errs = append(errs, fmt.Sprintf("server.clients[%d]: name must match %s", i, clientNameRE))
 			continue
 		case c.Name == LegacyClientName:
 			errs = append(errs, fmt.Sprintf("server.clients: name %q is reserved for server.auth_token", c.Name))

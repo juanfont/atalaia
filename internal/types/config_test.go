@@ -456,8 +456,11 @@ func TestClientBadNameRefused(t *testing.T) {
 	_, err := loadClients(t, "testdata/clients-bad-name.yaml", map[string]string{
 		"ATALAIA_CLIENT_GITLAB_WATCHER_TOKEN": "watcher-token-0123456789abcdefghi",
 	})
-	if err == nil || !strings.Contains(err.Error(), "Gitlab_Watcher") {
-		t.Fatalf("want an error naming the bad client name, got %v", err)
+	if err == nil || !strings.Contains(err.Error(), "server.clients[0]") {
+		t.Fatalf("want an error naming the bad client's position, got %v", err)
+	}
+	if strings.Contains(err.Error(), "Gitlab_Watcher") {
+		t.Error("the error repeats the bad name, which may be a pasted token")
 	}
 }
 
@@ -551,8 +554,11 @@ func TestShortAuthTokenWarns(t *testing.T) {
 
 func TestClientUnknownKeyRefused(t *testing.T) {
 	err := ValidateAuthKeyNotInFile("testdata/client-unknown-key.yaml")
-	if err == nil || !strings.Contains(err.Error(), "Token") || !strings.Contains(err.Error(), "ATALAIA_CLIENT_PANOPTICON_TOKEN") {
-		t.Fatalf("want a refusal naming the key and the env var, got %v", err)
+	if err == nil || !strings.Contains(err.Error(), "ATALAIA_CLIENT_PANOPTICON_TOKEN") {
+		t.Fatalf("want a refusal naming the env var, got %v", err)
+	}
+	if strings.Contains(err.Error(), "Token:") || strings.Contains(err.Error(), `"Token"`) {
+		t.Error("the error repeats the key")
 	}
 	if strings.Contains(err.Error(), "leaked-into-yaml") {
 		t.Error("the error repeats the token")
@@ -569,5 +575,33 @@ func TestClientsWrongShapeRefused(t *testing.T) {
 		if strings.Contains(err.Error(), "leaked-into-yaml") {
 			t.Errorf("%s: the error repeats a secret", f)
 		}
+	}
+}
+
+// TestConfigErrorsDoNotEchoSecrets: a token pasted as a key, a name or a
+// value must not reach the startup log through an error.
+func TestConfigErrorsDoNotEchoSecrets(t *testing.T) {
+	const pasted = "PastedAs"
+	err := ValidateAuthKeyNotInFile("testdata/client-key-is-token.yaml")
+	if err == nil || !strings.Contains(err.Error(), "server.clients[1]") || !strings.Contains(err.Error(), "ATALAIA_CLIENT_PANOPTICON_TOKEN") {
+		t.Fatalf("want a refusal naming the position and the env var, got %v", err)
+	}
+	if strings.Contains(err.Error(), pasted) {
+		t.Errorf("the error repeats the offending key: %v", err)
+	}
+
+	if err := ValidateAuthKeyNotInFile("testdata/client-name-is-token.yaml"); err != nil {
+		t.Fatalf("a bad name is GetConfig's to refuse: %v", err)
+	}
+	_, err = loadClients(t, "testdata/client-name-is-token.yaml", nil)
+	if err == nil || strings.Contains(err.Error(), pasted) {
+		t.Errorf("want a refusal without the name, got %v", err)
+	}
+
+	_, err = loadClients(t, "testdata/client-fingerprints-is-token.yaml", map[string]string{
+		"ATALAIA_CLIENT_PANOPTICON_TOKEN": "panopticon-token-0123456789abcdef",
+	})
+	if err == nil || strings.Contains(err.Error(), pasted) {
+		t.Errorf("want a refusal without the value, got %v", err)
 	}
 }

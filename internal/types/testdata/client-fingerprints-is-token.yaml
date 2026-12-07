@@ -1,0 +1,9 @@
+server:
+  listen: "127.0.0.1:8080"
+  clients:
+    - name: panopticon
+      fingerprints: "Zq8wTokenPastedAsValue0123456789abcdef"
+
+llm:
+  endpoint: "http://127.0.0.1:8000/v1"
+  model: "google/gemma-4-E4B-it"
