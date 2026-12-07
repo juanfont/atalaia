@@ -22,10 +22,12 @@ func Preview(match string) string {
 	if match == "" {
 		return ""
 	}
-	if r := previewURL(match); r != "" {
+	// A quoted or padded connection string is still one: parse it bare.
+	bare := fingerprint.Normalise(match)
+	if r := previewURL(bare); r != "" {
 		return r
 	}
-	if parts := mysqlDSN.FindStringSubmatch(match); parts != nil {
+	if parts := mysqlDSN.FindStringSubmatch(bare); parts != nil {
 		return mask + ":" + mask + "@" + parts[3]
 	}
 	return previewGeneric(match)
@@ -64,7 +66,8 @@ func maskQuery(raw string) string {
 }
 
 // Scrub masks the complete match and credential components of known connection
-// strings. A model may quote just a URL password in its reason even when its
+// strings, query values included, read from the match as is and without its
+// surrounding quotes or whitespace. A model may quote just a URL password in its reason even when its
 // candidate is the whole URL. Both encoded source spelling and decoded userinfo
 // are scrubbed. This does not change grounding or permit decoded candidates.
 func Scrub(text, secret string) string {
@@ -76,7 +79,7 @@ func Scrub(text, secret string) string {
 	if bare := fingerprint.Normalise(secret); bare != "" && bare != secret {
 		text = strings.ReplaceAll(text, bare, Preview(bare))
 	}
-	parts := credentialParts(secret)
+	parts := append(credentialParts(secret), credentialParts(fingerprint.Normalise(secret))...)
 	sort.Slice(parts, func(i, j int) bool { return len(parts[i]) > len(parts[j]) })
 	for _, part := range parts {
 		if part != "" {
@@ -91,9 +94,13 @@ func Scrub(text, secret string) string {
 var mysqlDSN = regexp.MustCompile(`^([^:@/]*):(.*)@((?:tcp|unix)\(.*)$`)
 
 func credentialParts(secret string) []string {
-	if u, err := url.Parse(secret); err == nil && u.Scheme != "" && u.Host != "" && u.User != nil {
+	if u, err := url.Parse(secret); err == nil && u.Scheme != "" && u.Host != "" {
+		parts := queryParts(u.RawQuery)
+		if u.User == nil {
+			return parts
+		}
 		password, _ := u.User.Password()
-		parts := []string{u.User.Username(), password}
+		parts = append(parts, u.User.Username(), password)
 		// Userinfo.String() may normalize percent escapes. Extract the
 		// original authority too so source spellings are scrubbed exactly.
 		_, authority, ok := strings.Cut(secret, "://")
@@ -112,6 +119,27 @@ func credentialParts(secret string) []string {
 		return parts[1:3]
 	}
 	return nil
+}
+
+// queryParts returns every query value as written and decoded, and every
+// parameter without "=" whole: Preview masks them all, so a reason
+// quoting one must not show it either.
+func queryParts(raw string) []string {
+	var parts []string
+	for _, p := range strings.Split(raw, "&") {
+		v := p
+		if _, value, ok := strings.Cut(p, "="); ok {
+			v = value
+		}
+		if v == "" {
+			continue
+		}
+		parts = append(parts, v)
+		if dec, err := url.QueryUnescape(v); err == nil && dec != v {
+			parts = append(parts, dec)
+		}
+	}
+	return parts
 }
 
 // previewGeneric keeps a head and tail by length in runes: none under

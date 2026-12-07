@@ -96,6 +96,11 @@ func TestScrub_ConnectionStringComponents(t *testing.T) {
 		{"mysql password", "reader:Forest(27)@tcp(db.internal:3306)/orders", "The password Forest(27) is literal", []string{"Forest(27)"}},
 		{"mysql embedded at", "reader:Forest@Hill27@tcp(db.internal:3306)/orders", "Password Forest@Hill27 in DSN", []string{"Forest@Hill27"}},
 		{"unix socket", "reader:BirchHarbor62@unix(/tmp/db.sock)/orders", "Password BirchHarbor62 in DSN", []string{"BirchHarbor62"}},
+		{"quoted URL", `"https://reader:BirchHarbor62@db.internal/x"`, "Password BirchHarbor62 in a quoted URL", []string{"BirchHarbor62"}},
+		{"URL with newline", "https://reader:BirchHarbor62@db.internal/x\n", "Password BirchHarbor62 in a URL", []string{"BirchHarbor62"}},
+		{"quoted DSN", `'reader:Forest(27)@tcp(db.internal:3306)/orders'`, "The password Forest(27) is literal", []string{"Forest(27)"}},
+		{"query token", "https://reader:pw@hooks.internal/in?token=Zq8Wm3Kp7Rt2Lx9V&sig=Ab%2BcD9eF7gH5", "Token Zq8Wm3Kp7Rt2Lx9V and signature Ab%2BcD9eF7gH5, decoded Ab+cD9eF7gH5", []string{"Zq8Wm3Kp7Rt2Lx9V", "Ab%2BcD9eF7gH5", "Ab+cD9eF7gH5"}},
+		{"bare query parameter", "https://reader:pw@hooks.internal/in?Zq8Wm3Kp7Rt2Lx9V", "The query is Zq8Wm3Kp7Rt2Lx9V", []string{"Zq8Wm3Kp7Rt2Lx9V"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got := Scrub(tc.reason, tc.secret)
@@ -108,6 +113,18 @@ func TestScrub_ConnectionStringComponents(t *testing.T) {
 				t.Fatal("missing redaction mask")
 			}
 		})
+	}
+}
+
+func TestPreview_QuotedOrPaddedConnectionStrings(t *testing.T) {
+	for _, tc := range []struct{ in, want string }{
+		{`"https://reader:BirchHarbor62@db.internal/x"`, "https://****:****@db.internal/x"},
+		{"https://reader:BirchHarbor62@db.internal/x\n", "https://****:****@db.internal/x"},
+		{`'u:pw@tcp(db.internal:3306)/orders'`, "****:****@tcp(db.internal:3306)/orders"},
+	} {
+		if got := Preview(tc.in); got != tc.want {
+			t.Errorf("Preview(%q) = %q, want %q", tc.in, got, tc.want)
+		}
 	}
 }
 

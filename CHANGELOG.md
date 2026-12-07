@@ -36,6 +36,13 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versioning: [S
 
 - **A reason quoting the bare value of a quoted match is scrubbed.** The
   value without its surrounding quotes or whitespace is masked too.
+- **Quoted or padded connection strings are read as such.** A URL or DSN
+  match in quotes or followed by a newline used to fall back to the
+  head and tail preview, and a reason quoting its password was not
+  scrubbed. Both now parse the value without the quotes or whitespace.
+- **A reason quoting a URL's query value is scrubbed.** Every query
+  value, as written and decoded, and every parameter without `=` is
+  masked, matching what the preview hides.
 - **A body over `server.max_body_bytes` is now 413, not 400.** Clients
   can tell "split the diff" from "malformed request". A body exactly at
   the cap is still accepted.
