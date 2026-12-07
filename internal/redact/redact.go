@@ -19,7 +19,9 @@ const mask = "****"
 // Preview returns a redacted view of a match. URL credentials with a
 // userinfo block are reshaped to "scheme://****:****@host/path", with
 // every query value masked too. A URL without userinfo keeps only
-// "scheme://host/****" when it has a path, query or fragment. Everything
+// "scheme://host/****", the host through the generic length rule, when
+// it has a path, query or fragment. A URL whose host has a colon but no
+// all-digit port takes the generic preview whole. Everything
 // else, a bare scheme://host included, keeps a head and tail that shrink
 // with the value's length, down to nothing.
 func Preview(match string) string {
@@ -39,7 +41,7 @@ func Preview(match string) string {
 
 func previewURL(match string) string {
 	u, err := url.Parse(match)
-	if err != nil || u.Scheme == "" || u.Host == "" {
+	if err != nil || u.Scheme == "" || u.Host == "" || !plainPort(u.Host) {
 		return ""
 	}
 	if u.User == nil {
@@ -50,7 +52,9 @@ func previewURL(match string) string {
 		if (u.Path == "" || u.Path == "/") && u.RawQuery == "" && !u.ForceQuery && u.Fragment == "" {
 			return ""
 		}
-		return u.Scheme + "://" + u.Host + "/" + mask
+		// The host may be a token too, as in https://tok:1234/rest@host,
+		// meant as userinfo but parsed as host and port.
+		return u.Scheme + "://" + previewGeneric(u.Host) + "/" + mask
 	}
 	// Build the redacted form manually: net/url percent-encodes the
 	// mask characters when round-tripped through Userinfo.
@@ -62,6 +66,34 @@ func previewURL(match string) string {
 		tail += "?" + maskQuery(u.RawQuery)
 	}
 	return u.Scheme + "://" + mask + ":" + mask + "@" + tail
+}
+
+// plainPort reports whether a URL host is a name with, at most, an
+// all-digit port. Anything else after a colon parsed oddly, and the
+// whole value takes the generic preview instead.
+func plainPort(host string) bool {
+	rest := host
+	if strings.HasPrefix(rest, "[") {
+		end := strings.IndexByte(rest, ']')
+		if end < 0 {
+			return false
+		}
+		rest = rest[end+1:]
+	}
+	i := strings.IndexByte(rest, ':')
+	if i < 0 {
+		return true
+	}
+	port := rest[i+1:]
+	if port == "" {
+		return false
+	}
+	for _, c := range port {
+		if c < '0' || c > '9' {
+			return false
+		}
+	}
+	return true
 }
 
 // maskQuery keeps each parameter's name and masks its value, since SAS

@@ -38,10 +38,12 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versioning: [S
   with credentials also mask every query value (`?token=****&sig=****`)
   and drop the fragment. A URL without credentials that has a path
   other than `/`, a query or a fragment previews as `scheme://host/****`,
+  the host shown by the length rule (`https://acct****.net/****`),
   since SAS tokens and webhook secrets live there; it used to show the
   last four characters of the signature. A bare `scheme://host` or
   `scheme://host/` gets the head and tail preview, since the host
-  itself may be the credential. A preview never equals the raw match,
+  itself may be the credential, and so does a URL whose host has a
+  colon without an all-digit port. A preview never equals the raw match,
   and a reason quoting a value already in preview form has it masked
   whole.
 
