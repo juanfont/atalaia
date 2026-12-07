@@ -25,8 +25,16 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versioning: [S
   submit a guessed value and compare it with stored ones. With no token
   configured, `/check` stays open and returns fingerprints as before.
 
+- **Shorter previews.** `match_preview` keeps a head and tail by length
+  in characters: none under 16, two at each end from 16 to 23, four from
+  24. A 9-character password used to show 8 of its 9 characters. URL
+  previews also mask every query value (`?token=****&sig=****`), where
+  SAS tokens and webhook secrets live.
+
 ### Fixed
 
+- **A reason quoting the bare value of a quoted match is scrubbed.** The
+  value without its surrounding quotes or whitespace is masked too.
 - **A body over `server.max_body_bytes` is now 413, not 400.** Clients
   can tell "split the diff" from "malformed request". A body exactly at
   the cap is still accepted.

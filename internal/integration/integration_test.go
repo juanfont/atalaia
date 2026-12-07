@@ -418,7 +418,8 @@ func findVerdict(verdicts []verdict, raw string) (verdict, bool) {
 		}
 	}
 	// 2. head+tail of preview against raw. Preview format is
-	// "<head4>****<tail4>" for opaque strings.
+	// "<head>****<tail>" for opaque strings, with a head and tail of
+	// 4, 2 or no characters by length.
 	for _, v := range verdicts {
 		if previewMatches(v.MatchPreview, raw) {
 			return v, true

@@ -132,11 +132,11 @@ Field by field:
 
 - `id` (string) — `sha256(file + ":" + line + ":" + raw_match)[:12]`. Stable across re-runs. Use it to dedup alerts over time.
 - `file`, `line` (string, int) — post-image location in the new file.
-- `match_preview` (string) — redacted view of the matched value. URL credentials become `scheme://****:****@host/path`; opaque tokens become `<head4>****<tail4>`. Short matches collapse to `****`. **The raw match is never in the API response**, only in the opt-in audit log with `reveal_matches: true`.
+- `match_preview` (string) — redacted view of the matched value. URL credentials become `scheme://****:****@host/path?name=****`, every query value masked. A `user:password@tcp(host)` DSN becomes `****:****@tcp(host)`. Anything else keeps a head and tail by length in characters: under 16 it is `****` alone, from 16 to 23 `<head2>****<tail2>`, from 24 `<head4>****<tail4>`. **The raw match is never in the API response**, only in the opt-in audit log with `reveal_matches: true`.
 - `fingerprint` (string, optional) — a keyed HMAC of the matched value, also on each `discoveries[]` entry. It is opaque: only equal values match, and nothing can be read back from it. The same value in two places gets two `id`s and one fingerprint, so use it to track a secret across files and commits. Absent unless a fingerprint key is configured and the client is allowed fingerprints (see [Auth](#auth)).
 - `verdict` (string) — `"confirmed"`, `"dismissed"`, or `"unreviewed"`. **`unreviewed`** is a finding the LLM returned no usable verdict for (it omitted it, or returned an unparseable/unknown verdict); confidence is always `0`. It is **neither confirmed nor dismissed** — do **not** alert on it as a credential, and do **not** treat it as clean. Retry the scan (the model is non-deterministic; a re-run usually returns a real verdict) or route it to a human. Rare in practice; `atalaia_llm_missing_verdict_total` counts these.
 - `confidence` (float, 0-1) — model's stated confidence in the verdict. Sentinel and verified short-circuits use `1.0`; `unreviewed` gap-fills use `0.0`.
-- `reason` (string, ≤ 280 chars) — one-sentence rationale from the model, or a fixed string for short-circuits and gap-fills. Any verbatim occurrence of the raw match is scrubbed to its redacted preview before the reason leaves the process, so the raw secret never rides out in the explanation.
+- `reason` (string, ≤ 280 chars) — one-sentence rationale from the model, or a fixed string for short-circuits and gap-fills. Any verbatim occurrence of the raw match, or of its value without surrounding quotes or whitespace, is scrubbed to its redacted preview before the reason leaves the process, so the raw secret never rides out in the explanation.
 - `detections[]` — every scanner that fired on this `(file, line, match)`. A finding caught by gitleaks **and** trufflehog with `verified: true` shows both entries; that pair is the strongest pre-LLM signal and short-circuits to `confirmed: 1.0`. Detection fields:
   - `detector_type` — `gitleaks`, `trufflehog`, or `kingfisher`.
   - `detector_name` — the detector's own name for what fired (e.g. `aws`, `postgres`, `github-pat`).
@@ -152,7 +152,7 @@ Credentials the LLM found in the diff that **no detector flagged**. Present only
   "id": "9c1f4a77b2e0",
   "file": "scripts/reindex.sh",
   "line": 4,
-  "match_preview": "Tr0u****2026",
+  "match_preview": "****",
   "kind": "credential",
   "confidence": 0.9,
   "reason": "basic-auth password embedded in a URL"
@@ -174,7 +174,7 @@ Field notes:
 - `id` uses the same `sha256(file + ":" + line + ":" + raw_match)[:12]` scheme as a verdict, so alert dedup over time works identically.
 - `kind` is `"credential"` or `"private_key"`. Private key material is located by its `-----BEGIN …-----` header line, since no small model reproduces a key body verbatim.
 - No `verdict` field: membership in the array is the claim. No `detections[]`: nothing detected it.
-- `match_preview` is redacted exactly as a verdict's is, and `reason` is scrubbed of the raw value.
+- `match_preview` is redacted exactly as a verdict's is, and `reason` is scrubbed of the raw value, with or without its surrounding quotes.
 
 `discoveries[]` and `verdicts[]` are **disjoint**. A secret both a detector and the model find is reported once, in `verdicts[]`. The overlap check is containment on `(file, line)`, not id equality, so a detector matching the bare key and a model returning the whole assignment still collapse to one report.
 
@@ -269,7 +269,7 @@ Response:
       "id": "a1b2c3d4e5f6",
       "file": "api/client.py",
       "line": 3,
-      "match_preview": "AKIA****MPLE",
+      "match_preview": "AK****LE",
       "verdict": "dismissed",
       "confidence": 1.0,
       "reason": "AWS documentation sample access key",
@@ -303,7 +303,7 @@ Response:
       "id": "c3d4e5f6a1b2",
       "file": "api/client.py",
       "line": 6,
-      "match_preview": "AKIA****HIJ",
+      "match_preview": "AK****IJ",
       "verdict": "confirmed",
       "confidence": 0.9,
       "reason": "Matched AWS access key ID in boto3 client initialization wired to a production-named bucket.",

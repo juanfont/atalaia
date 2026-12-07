@@ -8,13 +8,16 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+
+	"github.com/juanfont/atalaia/internal/fingerprint"
 )
 
 const mask = "****"
 
 // Preview returns a redacted view of a match. URL credentials with a
-// userinfo block are reshaped to "scheme://****:****@host/path";
-// everything else keeps a small head/tail and masks the middle.
+// userinfo block are reshaped to "scheme://****:****@host/path", with
+// every query value masked too; everything else keeps a head and tail
+// that shrink with the value's length, down to nothing.
 func Preview(match string) string {
 	if match == "" {
 		return ""
@@ -40,9 +43,24 @@ func previewURL(match string) string {
 		tail += u.Path
 	}
 	if u.RawQuery != "" {
-		tail += "?" + u.RawQuery
+		tail += "?" + maskQuery(u.RawQuery)
 	}
 	return u.Scheme + "://" + mask + ":" + mask + "@" + tail
+}
+
+// maskQuery keeps each parameter's name and masks its value, since SAS
+// tokens and webhook secrets live there. A parameter without "=" is
+// masked whole: it may be the secret itself.
+func maskQuery(raw string) string {
+	params := strings.Split(raw, "&")
+	for i, p := range params {
+		if name, _, ok := strings.Cut(p, "="); ok {
+			params[i] = name + "=" + mask
+		} else if p != "" {
+			params[i] = mask
+		}
+	}
+	return strings.Join(params, "&")
 }
 
 // Scrub masks the complete match and credential components of known connection
@@ -54,6 +72,10 @@ func Scrub(text, secret string) string {
 		return text
 	}
 	text = strings.ReplaceAll(text, secret, Preview(secret))
+	// A model may quote the bare value of a quoted or padded match.
+	if bare := fingerprint.Normalise(secret); bare != "" && bare != secret {
+		text = strings.ReplaceAll(text, bare, Preview(bare))
+	}
 	parts := credentialParts(secret)
 	sort.Slice(parts, func(i, j int) bool { return len(parts[i]) > len(parts[j]) })
 	for _, part := range parts {
@@ -92,15 +114,19 @@ func credentialParts(secret string) []string {
 	return nil
 }
 
+// previewGeneric keeps a head and tail by length in runes: none under
+// 16, two of each from 16, four of each from 24. Keeping four at each end
+// of a 9-character password showed 8 of its 9 characters.
 func previewGeneric(match string) string {
-	const head, tail = 4, 4
-	if len(match) <= head+tail {
+	r := []rune(match)
+	keep := 0
+	switch n := len(r); {
+	case n >= 24:
+		keep = 4
+	case n >= 16:
+		keep = 2
+	default:
 		return mask
 	}
-	var b strings.Builder
-	b.Grow(head + tail + len(mask))
-	b.WriteString(match[:head])
-	b.WriteString(mask)
-	b.WriteString(match[len(match)-tail:])
-	return b.String()
+	return string(r[:keep]) + mask + string(r[len(r)-keep:])
 }

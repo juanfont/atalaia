@@ -19,26 +19,31 @@ func TestPreview_URL(t *testing.T) {
 	}
 }
 
-func TestPreview_Generic(t *testing.T) {
-	in := "AKIAIOSFODNN7EXAMPLE"
-	got := Preview(in)
-	if got == in {
-		t.Errorf("Preview did not mask: %q", got)
-	}
-	if !strings.HasPrefix(got, "AKIA") {
-		t.Errorf("Preview should keep 4-char head: %q", got)
-	}
-	if !strings.HasSuffix(got, "MPLE") {
-		t.Errorf("Preview should keep 4-char tail: %q", got)
-	}
-	if !strings.Contains(got, "****") {
-		t.Errorf("Preview missing mask: %q", got)
+func TestPreview_GenericByLength(t *testing.T) {
+	for _, tc := range []struct{ in, want string }{
+		{"abc", "****"},
+		{"Tr0ub4dor", "****"},                        // 9: a password shows nothing
+		{"0123456789abcde", "****"},                  // 15
+		{"0123456789abcdef", "01****ef"},             // 16
+		{"AKIAIOSFODNN7EXAMPLE", "AK****LE"},         // 20
+		{"0123456789abcdefghijklm", "01****lm"},      // 23
+		{"0123456789abcdefghijklmn", "0123****klmn"}, // 24
+		{"ghp_abcdefghijklmnopqrstuvwxyz0123456789", "ghp_****6789"},
+		// Runes, not bytes: 15 two-byte runes are still under 16.
+		{strings.Repeat("ñ", 15), "****"},
+		{"ñññ" + strings.Repeat("a", 14) + "ééé", "ññ****éé"}, // 20 runes, 26 bytes
+	} {
+		if got := Preview(tc.in); got != tc.want {
+			t.Errorf("Preview(%q) = %q, want %q", tc.in, got, tc.want)
+		}
 	}
 }
 
-func TestPreview_Short(t *testing.T) {
-	if got := Preview("abc"); got != "****" {
-		t.Errorf("Preview(short) = %q, want ****", got)
+func TestPreview_URLQueryValuesMasked(t *testing.T) {
+	in := "https://user:pass@hooks.example.com/in/abc?token=abc123&sig=xyz789&flag"
+	want := "https://****:****@hooks.example.com/in/abc?token=****&sig=****&****"
+	if got := Preview(in); got != want {
+		t.Errorf("Preview = %q, want %q", got, want)
 	}
 }
 
@@ -65,6 +70,18 @@ func TestScrub(t *testing.T) {
 	// blank secret -> unchanged
 	if got := Scrub("keep me", ""); got != "keep me" {
 		t.Errorf("Scrub mutated text on blank secret: %q", got)
+	}
+}
+
+func TestScrub_NormalisedValue(t *testing.T) {
+	secret := `"Kq7vRt2pLm9xZw4b"`
+	in := "The value Kq7vRt2pLm9xZw4b is a literal password, quoted as " + secret
+	out := Scrub(in, secret)
+	if strings.Contains(out, "Kq7vRt2pLm9xZw4b") {
+		t.Fatalf("Scrub left the bare value in: %q", out)
+	}
+	if !strings.Contains(out, "****") {
+		t.Errorf("missing mask: %q", out)
 	}
 }
 
