@@ -103,32 +103,42 @@ func Scrub(text, secret string) string {
 // Greedy password matching preserves embedded @ characters.
 var mysqlDSN = regexp.MustCompile(`^([^:@/]*):(.*)@((?:tcp|unix)\(.*)$`)
 
+// credentialParts returns every credential component a value holds read
+// as a URL and read as a DSN. A value can fit both, so neither reading
+// stops the other. Duplicates are dropped.
 func credentialParts(secret string) []string {
+	var parts []string
 	if u, err := url.Parse(secret); err == nil && u.Scheme != "" && u.Host != "" {
-		parts := queryParts(u.RawQuery)
-		if u.User == nil {
-			return parts
-		}
-		password, _ := u.User.Password()
-		parts = append(parts, u.User.Username(), password)
-		// Userinfo.String() may normalize percent escapes. Extract the
-		// original authority too so source spellings are scrubbed exactly.
-		_, authority, ok := strings.Cut(secret, "://")
-		if ok {
-			if end := strings.IndexAny(authority, "/?#"); end >= 0 {
-				authority = authority[:end]
+		parts = append(parts, queryParts(u.RawQuery)...)
+		if u.User != nil {
+			password, _ := u.User.Password()
+			parts = append(parts, u.User.Username(), password)
+			// Userinfo.String() may normalize percent escapes. Extract the
+			// original authority too so source spellings are scrubbed exactly.
+			_, authority, ok := strings.Cut(secret, "://")
+			if ok {
+				if end := strings.IndexAny(authority, "/?#"); end >= 0 {
+					authority = authority[:end]
+				}
+				if at := strings.LastIndexByte(authority, '@'); at >= 0 {
+					username, rawPassword, _ := strings.Cut(authority[:at], ":")
+					parts = append(parts, username, rawPassword)
+				}
 			}
-			if at := strings.LastIndexByte(authority, '@'); at >= 0 {
-				username, rawPassword, _ := strings.Cut(authority[:at], ":")
-				parts = append(parts, username, rawPassword)
-			}
 		}
-		return parts
 	}
-	if parts := mysqlDSN.FindStringSubmatch(secret); parts != nil {
-		return parts[1:3]
+	if m := mysqlDSN.FindStringSubmatch(secret); m != nil {
+		parts = append(parts, m[1:3]...)
 	}
-	return nil
+	seen := map[string]bool{}
+	out := parts[:0]
+	for _, p := range parts {
+		if p != "" && !seen[p] {
+			seen[p] = true
+			out = append(out, p)
+		}
+	}
+	return out
 }
 
 // queryParts returns every query value as written and decoded, and every

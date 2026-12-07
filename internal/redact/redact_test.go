@@ -116,6 +116,22 @@ func TestScrub_ConnectionStringComponents(t *testing.T) {
 	}
 }
 
+// TestScrub_ValueBothURLAndDSN covers a value that parses as a URL with
+// no userinfo and also fits the DSN form: the DSN password must still be
+// scrubbed from a reason.
+func TestScrub_ValueBothURLAndDSN(t *testing.T) {
+	for _, secret := range []string{
+		"reader://db.internal/BirchHarbor62@tcp(db.internal:3306)/orders",
+		`"reader://db.internal/BirchHarbor62@tcp(db.internal:3306)/orders"`,
+	} {
+		const password = "//db.internal/BirchHarbor62" // the DSN form's password group
+		got := Scrub("The DSN password is "+password+" here", secret)
+		if strings.Contains(got, "BirchHarbor62") {
+			t.Errorf("Scrub(%q) kept the DSN password: %q", secret, got)
+		}
+	}
+}
+
 func TestPreview_QuotedOrPaddedConnectionStrings(t *testing.T) {
 	for _, tc := range []struct{ in, want string }{
 		{`"https://reader:BirchHarbor62@db.internal/x"`, "https://****:****@db.internal/x"},
