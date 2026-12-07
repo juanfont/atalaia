@@ -18,8 +18,8 @@ const mask = "****"
 // userinfo block are reshaped to "scheme://****:****@host/path", with
 // every query value masked too. A URL without userinfo keeps only
 // "scheme://host/****" when it has a path, query or fragment. Everything
-// else keeps a head and tail that shrink with the value's length, down
-// to nothing.
+// else, a bare scheme://host included, keeps a head and tail that shrink
+// with the value's length, down to nothing.
 func Preview(match string) string {
 	if match == "" {
 		return ""
@@ -43,8 +43,10 @@ func previewURL(match string) string {
 	if u.User == nil {
 		// SAS URLs and webhooks carry the secret in the path, the query
 		// or the fragment, and an id beside it: keep only scheme and host.
+		// With none of them the host itself may be the credential:
+		// leave it to the generic preview.
 		if (u.Path == "" || u.Path == "/") && u.RawQuery == "" && !u.ForceQuery && u.Fragment == "" {
-			return match
+			return ""
 		}
 		return u.Scheme + "://" + u.Host + "/" + mask
 	}
@@ -84,10 +86,10 @@ func Scrub(text, secret string) string {
 	if secret == "" {
 		return text
 	}
-	text = strings.ReplaceAll(text, secret, Preview(secret))
+	text = strings.ReplaceAll(text, secret, replacement(secret))
 	// A model may quote the bare value of a quoted or padded match.
 	if bare := fingerprint.Normalise(secret); bare != "" && bare != secret {
-		text = strings.ReplaceAll(text, bare, Preview(bare))
+		text = strings.ReplaceAll(text, bare, replacement(bare))
 	}
 	parts := append(credentialParts(secret), credentialParts(fingerprint.Normalise(secret))...)
 	sort.Slice(parts, func(i, j int) bool { return len(parts[i]) > len(parts[j]) })
@@ -97,6 +99,16 @@ func Scrub(text, secret string) string {
 		}
 	}
 	return text
+}
+
+// replacement is what Scrub puts in place of a value: its preview, or
+// the mask alone when the value is already in preview form and previews
+// to itself, so redaction never silently does nothing.
+func replacement(value string) string {
+	if p := Preview(value); p != value {
+		return p
+	}
+	return mask
 }
 
 // mysqlDSN is the user:password@tcp(...) or user:password@unix(...) form.

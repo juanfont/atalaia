@@ -35,7 +35,10 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versioning: [S
   other than `/`, a query or a fragment previews as `scheme://host/****`,
   since SAS tokens and webhook secrets live there; it used to show the
   last four characters of the signature. A bare `scheme://host` or
-  `scheme://host/` is shown as is.
+  `scheme://host/` gets the head and tail preview, since the host
+  itself may be the credential. A preview never equals the raw match,
+  and a reason quoting a value already in preview form has it masked
+  whole.
 
 ### Fixed
 

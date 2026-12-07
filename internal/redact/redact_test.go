@@ -151,11 +151,51 @@ func TestPreview_URLWithoutUserinfo(t *testing.T) {
 		{"https://hooks.example.com?token=Zq8Wm3Kp7Rt2Lx9V", "https://hooks.example.com/****"},
 		{"https://hooks.example.com/#Zq8Wm3Kp7Rt2Lx9V", "https://hooks.example.com/****"},
 		{`"https://discord.com/api/webhooks/1/Zq8Wm3Kp7Rt2Lx9V"`, "https://discord.com/****"},
-		{"https://hooks.example.com", "https://hooks.example.com"},
-		{"https://hooks.example.com/", "https://hooks.example.com/"},
+		// No path, query or fragment: the host itself may be the
+		// credential, so it takes the generic preview.
+		{"https://hooks.example.com", "http****.com"},
+		{"https://hooks.example.com/", "http****com/"},
+		{"redis://k3yInTheHost", "re****st"},
 	} {
 		if got := Preview(tc.in); got != tc.want {
 			t.Errorf("Preview(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+}
+
+// TestPreview_NeverReturnsTheMatch walks every branch of Preview: none
+// may hand back a non-empty value unchanged.
+func TestPreview_NeverReturnsTheMatch(t *testing.T) {
+	for _, x := range []string{
+		"a", "abc", "Tr0ub4dor", "0123456789abcdef", "0123456789abcdefghijklmn", strings.Repeat("ñ", 30),
+		"https://user:pass@db.internal/x?token=abc",
+		"https://user@db.internal",
+		"https://acct.blob.core.windows.net/c?sig=abc",
+		"https://hooks.example.com",
+		"https://hooks.example.com/",
+		"https://h",
+		"redis://k3yInTheHost",
+		"u:pw@tcp(db.internal:3306)/orders",
+		`"https://hooks.example.com"`,
+		"https://hooks.example.com\n",
+		`"u:pw@tcp(db.internal:3306)/orders"`,
+	} {
+		if got := Preview(x); got == x {
+			t.Errorf("Preview(%q) returned the match unchanged", x)
+		}
+	}
+}
+
+func TestScrub_NeverLeavesTheMatch(t *testing.T) {
+	// Values already in preview form map to themselves; Scrub must still
+	// mask them whole rather than silently do nothing.
+	for _, secret := range []string{"****", "https://****:****@db.internal/x"} {
+		if Preview(secret) != secret {
+			t.Fatalf("%q is not a fixed point of Preview", secret)
+		}
+		got := Scrub("value: "+secret, secret)
+		if got != "value: ****" {
+			t.Errorf("Scrub with %q = %q, want the match masked whole", secret, got)
 		}
 	}
 }
