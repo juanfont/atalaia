@@ -629,3 +629,14 @@ func TestClientNameLengthCapped(t *testing.T) {
 		t.Error("names must be accepted up to 32 characters and refused past it")
 	}
 }
+
+func TestValidateAuthKeyNotInFile_SyntaxVersusShape(t *testing.T) {
+	err := ValidateAuthKeyNotInFile("testdata/syntax-error.yaml")
+	if err == nil || !strings.Contains(err.Error(), "could not parse the config file") || strings.Contains(err.Error(), "must be") {
+		t.Errorf("a syntax error must say so, got %v", err)
+	}
+	err = ValidateAuthKeyNotInFile("testdata/clients-wrong-shape.yaml")
+	if err == nil || !strings.Contains(err.Error(), "must be") || strings.Contains(err.Error(), "could not parse the config file") {
+		t.Errorf("a shape error must say what shape, got %v", err)
+	}
+}

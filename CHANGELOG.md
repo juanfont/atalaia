@@ -17,8 +17,9 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versioning: [S
   Client names are at most 32 characters, so a hex token pasted as a
   name is refused, and an invalid name is never printed.
   A client entry in the YAML takes only `name` and `fingerprints`; any
-  other key, whatever its spelling, is refused. A config file whose
-  shape can't be read for secrets is refused rather than let through. Log lines and
+  other key, whatever its spelling, is refused. A config file that
+  doesn't parse, or whose shape can't be read for secrets, is refused
+  rather than let through, with a message saying which. Log lines and
   audit entries name the client. Tokens are compared as SHA-256 digests,
   so neither content nor length leaks.
 

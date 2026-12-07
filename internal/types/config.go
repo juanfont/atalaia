@@ -709,9 +709,15 @@ func ValidateAuthKeyNotInFile(path string) error {
 		} `yaml:"fingerprint"`
 	}
 	if err := yaml.Unmarshal(body, &shape); err != nil {
-		// A shape this check can't read must not skip it. yaml's error
-		// may quote the offending value, which may be a secret: drop it.
-		return fmt.Errorf("%q: server.clients, tailscale and fingerprint must be maps, and server.clients a list of maps; could not check them for secrets", path)
+		// A file this check can't read must not skip it. A type error
+		// quotes the offending value, which may be a secret, so it gets
+		// a fixed message; a syntax error names only the line and what
+		// the parser expected.
+		var typeErr *yaml.TypeError
+		if errors.As(err, &typeErr) {
+			return fmt.Errorf("%q: server.clients, tailscale and fingerprint must be maps, and server.clients a list of maps; could not check them for secrets", path)
+		}
+		return fmt.Errorf("%q: could not parse the config file: %w", path, err)
 	}
 	if strings.TrimSpace(shape.Tailscale.AuthKey) != "" {
 		return fmt.Errorf("tailscale.auth_key must come from the environment (ATALAIA_TAILSCALE_AUTH_KEY); not from %q", path)
