@@ -1,0 +1,9 @@
+server:
+  listen: "127.0.0.1:8080"
+  clients:
+    - name: 9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08
+      zz-unexpected: true
+
+llm:
+  endpoint: "http://127.0.0.1:8000/v1"
+  model: "google/gemma-4-E4B-it"

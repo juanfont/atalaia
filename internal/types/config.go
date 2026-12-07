@@ -72,6 +72,15 @@ const LegacyClientName = "legacy"
 // every name maps to a distinct environment variable.
 var clientNameRE = regexp.MustCompile(`^[a-z0-9]+(-[a-z0-9]+)*$`)
 
+// MaxClientNameLen caps names. A hex token (openssl rand -hex 32) fits
+// clientNameRE, and a valid name is printed in errors and logs, so a
+// token pasted as a name must fail validation and stay unprinted.
+const MaxClientNameLen = 32
+
+func validClientName(name string) bool {
+	return len(name) <= MaxClientNameLen && clientNameRE.MatchString(name)
+}
+
 // ClientTokenEnv is the environment variable holding a client's token.
 func ClientTokenEnv(name string) string {
 	return "ATALAIA_CLIENT_" + strings.ToUpper(strings.ReplaceAll(name, "-", "_")) + "_TOKEN"
@@ -728,7 +737,7 @@ func ValidateAuthKeyNotInFile(path string) error {
 // name, or the pattern when the name is not a valid one and so may be
 // anything, a pasted token included.
 func clientTokenEnvFor(name any) string {
-	if n, ok := name.(string); ok && clientNameRE.MatchString(n) {
+	if n, ok := name.(string); ok && validClientName(n) {
 		return ClientTokenEnv(n)
 	}
 	return "ATALAIA_CLIENT_<NAME>_TOKEN"
@@ -747,9 +756,9 @@ func validateClients(s ServerConfig) []string {
 	}
 	for i, c := range s.Clients {
 		switch {
-		case !clientNameRE.MatchString(c.Name):
+		case !validClientName(c.Name):
 			// Not printed: an invalid name may be a pasted token.
-			errs = append(errs, fmt.Sprintf("server.clients[%d]: name must match %s", i, clientNameRE))
+			errs = append(errs, fmt.Sprintf("server.clients[%d]: name must match %s and be at most %d characters", i, clientNameRE, MaxClientNameLen))
 			continue
 		case c.Name == LegacyClientName:
 			errs = append(errs, fmt.Sprintf("server.clients: name %q is reserved for server.auth_token", c.Name))

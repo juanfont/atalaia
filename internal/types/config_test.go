@@ -605,3 +605,27 @@ func TestConfigErrorsDoNotEchoSecrets(t *testing.T) {
 		t.Errorf("want a refusal without the value, got %v", err)
 	}
 }
+
+// A hex token (openssl rand -hex 32) passes the name charset, so names
+// are capped at 32 characters and an over-long one is never printed.
+func TestClientNameLengthCapped(t *testing.T) {
+	const hex = "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"
+	_, err := loadClients(t, "testdata/client-name-hex-token-clean.yaml", map[string]string{
+		ClientTokenEnv(hex): "a-token-of-thirty-two-bytes-0123456789",
+	})
+	if err == nil || !strings.Contains(err.Error(), "server.clients[0]") {
+		t.Fatalf("want a refusal by position, got %v", err)
+	}
+	if strings.Contains(err.Error(), hex[:16]) || strings.Contains(strings.ToLower(err.Error()), hex[:16]) {
+		t.Errorf("the error repeats the name: %v", err)
+	}
+
+	err = ValidateAuthKeyNotInFile("testdata/client-name-hex-token.yaml")
+	if err == nil || strings.Contains(strings.ToLower(err.Error()), hex[:16]) {
+		t.Errorf("want a refusal without the name, got %v", err)
+	}
+
+	if !validClientName(strings.Repeat("a", 32)) || validClientName(strings.Repeat("a", 33)) {
+		t.Error("names must be accepted up to 32 characters and refused past it")
+	}
+}

@@ -17,7 +17,8 @@ server:
   # clients are named callers of /check, each with its own token. The
   # token comes only from ATALAIA_CLIENT_<NAME>_TOKEN (name upper-cased,
   # hyphens as underscores); a token in this file is refused at startup.
-  # Names are lowercase letters and digits joined by single hyphens.
+  # Names are lowercase letters and digits joined by single hyphens, at
+  # most 32 characters.
   # Each token must be at least 32 bytes (openssl rand -base64 32).
   # fingerprints (default false) lets a client read the fingerprint of
   # what it submits. Grant it only to the client that stores them.
