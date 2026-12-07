@@ -548,3 +548,26 @@ func TestShortAuthTokenWarns(t *testing.T) {
 		t.Errorf("a long token warned: %q", logs.String())
 	}
 }
+
+func TestClientUnknownKeyRefused(t *testing.T) {
+	err := ValidateAuthKeyNotInFile("testdata/client-unknown-key.yaml")
+	if err == nil || !strings.Contains(err.Error(), "Token") || !strings.Contains(err.Error(), "ATALAIA_CLIENT_PANOPTICON_TOKEN") {
+		t.Fatalf("want a refusal naming the key and the env var, got %v", err)
+	}
+	if strings.Contains(err.Error(), "leaked-into-yaml") {
+		t.Error("the error repeats the token")
+	}
+}
+
+func TestClientsWrongShapeRefused(t *testing.T) {
+	for _, f := range []string{"testdata/clients-wrong-shape.yaml", "testdata/clients-item-not-map.yaml"} {
+		err := ValidateAuthKeyNotInFile(f)
+		if err == nil {
+			t.Errorf("%s: a malformed server.clients must not skip the checks", f)
+			continue
+		}
+		if strings.Contains(err.Error(), "leaked-into-yaml") {
+			t.Errorf("%s: the error repeats a secret", f)
+		}
+	}
+}

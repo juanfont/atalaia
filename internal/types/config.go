@@ -688,10 +688,7 @@ func ValidateAuthKeyNotInFile(path string) error {
 	}
 	var shape struct {
 		Server struct {
-			Clients []struct {
-				Name  string `yaml:"name"`
-				Token string `yaml:"token"`
-			} `yaml:"clients"`
+			Clients []map[string]any `yaml:"clients"`
 		} `yaml:"server"`
 		Tailscale struct {
 			AuthKey string `yaml:"auth_key"`
@@ -701,7 +698,9 @@ func ValidateAuthKeyNotInFile(path string) error {
 		} `yaml:"fingerprint"`
 	}
 	if err := yaml.Unmarshal(body, &shape); err != nil {
-		return nil // syntax errors surface via the real loader
+		// A shape this check can't read must not skip it. yaml's error
+		// may quote the offending value, which may be a secret: drop it.
+		return fmt.Errorf("%q: server.clients, tailscale and fingerprint must be maps, and server.clients a list of maps; could not check them for secrets", path)
 	}
 	if strings.TrimSpace(shape.Tailscale.AuthKey) != "" {
 		return fmt.Errorf("tailscale.auth_key must come from the environment (ATALAIA_TAILSCALE_AUTH_KEY); not from %q", path)
@@ -709,9 +708,14 @@ func ValidateAuthKeyNotInFile(path string) error {
 	if strings.TrimSpace(shape.Fingerprint.Key) != "" {
 		return fmt.Errorf("fingerprint.key must come from the environment (ATALAIA_FINGERPRINT_KEY); not from %q", path)
 	}
+	// A client has a name and a capability in the file, nothing else:
+	// any other key, whatever its spelling, may be a token.
 	for _, c := range shape.Server.Clients {
-		if strings.TrimSpace(c.Token) != "" {
-			return fmt.Errorf("server.clients: the token of client %q must come from the environment (%s); not from %q", c.Name, ClientTokenEnv(c.Name), path)
+		name, _ := c["name"].(string)
+		for key := range c {
+			if key != "name" && key != "fingerprints" {
+				return fmt.Errorf("server.clients: client %q has key %q; a client takes only name and fingerprints, and its token comes from the environment (%s); not from %q", name, key, ClientTokenEnv(name), path)
+			}
 		}
 	}
 	return nil

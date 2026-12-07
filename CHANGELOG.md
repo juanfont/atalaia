@@ -13,7 +13,10 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versioning: [S
 - **Named clients, each with its own token.** `server.clients` lists
   callers by name; each token comes from `ATALAIA_CLIENT_<NAME>_TOKEN`
   only, and a token in the YAML or under 32 bytes is refused at startup.
-  A `server.auth_token` under 32 bytes still works, with a warning. Log lines and
+  A `server.auth_token` under 32 bytes still works, with a warning.
+  A client entry in the YAML takes only `name` and `fingerprints`; any
+  other key, whatever its spelling, is refused. A config file whose
+  shape can't be read for secrets is refused rather than let through. Log lines and
   audit entries name the client. Tokens are compared as SHA-256 digests,
   so neither content nor length leaks.
 

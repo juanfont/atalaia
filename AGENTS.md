@@ -156,9 +156,11 @@ unless `observability.audit.reveal_matches: true`.
   listener (`observability.metrics_addr`).
 - [internal/types](internal/types/), canonical `Config` + Viper loader
   + validator. Borrowed from headscale (`ReadViperConfig` comment says
-  "Stolen from Headscale :)"). Validates that
-  `tailscale.auth_key` never appears literally in the loaded YAML
-  (`ValidateAuthKeyNotInFile`).
+  "Stolen from Headscale :)"). `ValidateAuthKeyNotInFile` refuses a
+  YAML holding `tailscale.auth_key`, `fingerprint.key`, or any key on a
+  `server.clients` entry other than `name` and `fingerprints` (client
+  tokens come from `ATALAIA_CLIENT_<NAME>_TOKEN`). A file whose shape
+  it can't read is refused too, rather than skipping the check.
 - [internal/api](internal/api/), HTTP handlers (`/check`, `/healthz`,
   `/readyz`, `/version`). Bearer-token middleware on `/check` only.
   Per-request structured log line at the end of `Check` covers
