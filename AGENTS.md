@@ -197,9 +197,12 @@ Loaded via Viper, wired through Cobra.
   with `-c <path>`.
 - Env override prefix is `ATALAIA_`, dots → underscores
   (`ATALAIA_LLM_ENDPOINT`). Durations parse natively (`30s`, `2m`, `1h`).
-- Secrets (`server.auth_token`, `tailscale.auth_key`) must come from
-  the environment, not the YAML. Ship them via `EnvironmentFile=` in
-  the systemd unit.
+- Secrets (`server.auth_token`, `tailscale.auth_key`,
+  `fingerprint.key`, client tokens) must come from the environment,
+  not the YAML. Ship them via `EnvironmentFile=` in the systemd unit.
+- `server.clients` names the callers of `/check`. Each token comes
+  from `ATALAIA_CLIENT_<NAME>_TOKEN`; `server.auth_token` is the client
+  `legacy`. Only a client with `fingerprints: true` gets fingerprints.
 
 ## Conventions and constraints worth remembering
 

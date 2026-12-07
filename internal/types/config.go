@@ -41,7 +41,35 @@ type ServerConfig struct {
 	// Authorization: Bearer <token>. /healthz, /readyz, /version stay
 	// open so orchestrator probes work without secrets. Set this via
 	// the environment (ATALAIA_SERVER_AUTH_TOKEN) — never the YAML.
+	// It acts as the client "legacy", without fingerprints.
 	AuthToken string
+	// Clients are the named callers allowed on /check. The YAML lists
+	// names and capabilities; each token comes from
+	// ATALAIA_CLIENT_<NAME>_TOKEN only.
+	Clients []ClientConfig
+}
+
+// ClientConfig is one caller of /check. Fingerprints lets it read the
+// keyed fingerprint of what it submits. Off by default: a client that
+// can submit a guessed value and read its fingerprint can test that
+// guess against any fingerprint stored elsewhere.
+type ClientConfig struct {
+	Name         string
+	Token        string
+	Fingerprints bool
+}
+
+// LegacyClientName names the caller authenticated by server.auth_token.
+// It is reserved so no declared client can take it.
+const LegacyClientName = "legacy"
+
+// clientNameRE keeps names lowercase words joined by single hyphens, so
+// every name maps to a distinct environment variable.
+var clientNameRE = regexp.MustCompile(`^[a-z0-9]+(-[a-z0-9]+)*$`)
+
+// ClientTokenEnv is the environment variable holding a client's token.
+func ClientTokenEnv(name string) string {
+	return "ATALAIA_CLIENT_" + strings.ToUpper(strings.ReplaceAll(name, "-", "_")) + "_TOKEN"
 }
 
 type DetectorsConfig struct {
@@ -375,6 +403,12 @@ func GetConfig() (*Config, error) {
 		Log:           readLogConfig(),
 	}
 
+	clients, err := readClients()
+	if err != nil {
+		return nil, err
+	}
+	cfg.Server.Clients = clients
+
 	zerolog.SetGlobalLevel(cfg.Log.Level)
 
 	if err := validateConfig(cfg); err != nil {
@@ -392,6 +426,29 @@ func readServerConfig() ServerConfig {
 		MaxBodyBytes: viper.GetInt64("server.max_body_bytes"),
 		AuthToken:    viper.GetString("server.auth_token"),
 	}
+}
+
+// readClients reads the declared names and capabilities from
+// server.clients and each token from its environment variable. Any
+// token in the YAML is ignored here and refused by
+// ValidateAuthKeyNotInFile.
+func readClients() ([]ClientConfig, error) {
+	var declared []struct {
+		Name         string `mapstructure:"name"`
+		Fingerprints bool   `mapstructure:"fingerprints"`
+	}
+	if err := viper.UnmarshalKey("server.clients", &declared); err != nil {
+		return nil, fmt.Errorf("server.clients: %w", err)
+	}
+	var out []ClientConfig
+	for _, d := range declared {
+		out = append(out, ClientConfig{
+			Name:         d.Name,
+			Token:        strings.TrimSpace(os.Getenv(ClientTokenEnv(d.Name))),
+			Fingerprints: d.Fingerprints,
+		})
+	}
+	return out, nil
 }
 
 func readDetectorsConfig() DetectorsConfig {
@@ -569,6 +626,8 @@ func validateConfig(cfg *Config) error {
 		}
 	}
 
+	errs = append(errs, validateClients(cfg.Server)...)
+
 	if n := len(cfg.Fingerprint.Key); n > 0 {
 		if n < MinFingerprintKeyBytes {
 			errs = append(errs, fmt.Sprintf("fingerprint.key must be at least %d bytes, got %d", MinFingerprintKeyBytes, n))
@@ -604,9 +663,10 @@ func validateConfig(cfg *Config) error {
 }
 
 // ValidateAuthKeyNotInFile rejects YAML files that embed
-// `tailscale.auth_key` or `fingerprint.key` as a literal value. Both
-// must come from the environment (ATALAIA_TAILSCALE_AUTH_KEY,
-// ATALAIA_FINGERPRINT_KEY) only: keys in config files leak into
+// `tailscale.auth_key`, `fingerprint.key` or a client token as a
+// literal value. All must come from the environment
+// (ATALAIA_TAILSCALE_AUTH_KEY, ATALAIA_FINGERPRINT_KEY,
+// ATALAIA_CLIENT_<NAME>_TOKEN) only: keys in config files leak into
 // version control and backups.
 // path may be empty (no file) in which case this is a no-op.
 func ValidateAuthKeyNotInFile(path string) error {
@@ -619,6 +679,12 @@ func ValidateAuthKeyNotInFile(path string) error {
 		return nil
 	}
 	var shape struct {
+		Server struct {
+			Clients []struct {
+				Name  string `yaml:"name"`
+				Token string `yaml:"token"`
+			} `yaml:"clients"`
+		} `yaml:"server"`
 		Tailscale struct {
 			AuthKey string `yaml:"auth_key"`
 		} `yaml:"tailscale"`
@@ -635,7 +701,49 @@ func ValidateAuthKeyNotInFile(path string) error {
 	if strings.TrimSpace(shape.Fingerprint.Key) != "" {
 		return fmt.Errorf("fingerprint.key must come from the environment (ATALAIA_FINGERPRINT_KEY); not from %q", path)
 	}
+	for _, c := range shape.Server.Clients {
+		if strings.TrimSpace(c.Token) != "" {
+			return fmt.Errorf("server.clients: the token of client %q must come from the environment (%s); not from %q", c.Name, ClientTokenEnv(c.Name), path)
+		}
+	}
 	return nil
+}
+
+// validateClients refuses bad or duplicate names, missing tokens and a
+// token shared by two callers, which would make the caller's name, and
+// with it the fingerprint capability, ambiguous. Errors never print a
+// token.
+func validateClients(s ServerConfig) []string {
+	var errs []string
+	names := map[string]bool{}
+	byToken := map[string]string{}
+	if s.AuthToken != "" {
+		byToken[s.AuthToken] = "server.auth_token"
+	}
+	for _, c := range s.Clients {
+		switch {
+		case !clientNameRE.MatchString(c.Name):
+			errs = append(errs, fmt.Sprintf("server.clients: name %q must match %s", c.Name, clientNameRE))
+			continue
+		case c.Name == LegacyClientName:
+			errs = append(errs, fmt.Sprintf("server.clients: name %q is reserved for server.auth_token", c.Name))
+			continue
+		case names[c.Name]:
+			errs = append(errs, fmt.Sprintf("server.clients: duplicate name %q", c.Name))
+			continue
+		}
+		names[c.Name] = true
+		if c.Token == "" {
+			errs = append(errs, fmt.Sprintf("server.clients: %s is empty or unset for client %q", ClientTokenEnv(c.Name), c.Name))
+			continue
+		}
+		if other, ok := byToken[c.Token]; ok {
+			errs = append(errs, fmt.Sprintf("server.clients: client %q has the same token as %s", c.Name, other))
+			continue
+		}
+		byToken[c.Token] = fmt.Sprintf("client %q", c.Name)
+	}
+	return errs
 }
 
 func checkBinary(path string) error {

@@ -21,7 +21,16 @@ into `apitypes.CheckResponse` directly.
 
 ## Auth
 
-If `server.auth_token` (or `ATALAIA_SERVER_AUTH_TOKEN`) is set, `/check` requires `Authorization: Bearer <token>`. Probes and `/version` stay open so orchestrator health-checks work without secrets.
+When any token is configured, `/check` requires `Authorization: Bearer <token>`. Probes and `/version` stay open so orchestrator health-checks work without secrets.
+
+Each caller is a named client with its own token:
+
+- `server.clients` in the YAML lists names and capabilities. Each token comes from `ATALAIA_CLIENT_<NAME>_TOKEN` only, the name upper-cased with hyphens as underscores (`gitlab-watcher` reads `ATALAIA_CLIENT_GITLAB_WATCHER_TOKEN`).
+- `server.auth_token` (`ATALAIA_SERVER_AUTH_TOKEN`) still works. Its caller is the client `legacy`.
+
+The client's name, never its token, goes into the request's log line and audit entry.
+
+Who gets fingerprints: only a client declared with `fingerprints: true`, and only when a fingerprint key is configured. Every other client, `legacy` included, gets responses with no `fingerprint` field. A fingerprint client can submit a guessed value and compare its fingerprint with stored ones, so grant it only to the client that stores fingerprints. With no token configured at all, `/check` is open and returns fingerprints whenever a key is set, as before.
 
 ```http
 POST /check HTTP/1.1
@@ -124,7 +133,7 @@ Field by field:
 - `id` (string) — `sha256(file + ":" + line + ":" + raw_match)[:12]`. Stable across re-runs. Use it to dedup alerts over time.
 - `file`, `line` (string, int) — post-image location in the new file.
 - `match_preview` (string) — redacted view of the matched value. URL credentials become `scheme://****:****@host/path`; opaque tokens become `<head4>****<tail4>`. Short matches collapse to `****`. **The raw match is never in the API response**, only in the opt-in audit log with `reveal_matches: true`.
-- `fingerprint` (string, optional) — a keyed HMAC of the matched value, also on each `discoveries[]` entry. It is opaque: only equal values match, and nothing can be read back from it. The same value in two places gets two `id`s and one fingerprint, so use it to track a secret across files and commits. Absent unless a fingerprint key is configured.
+- `fingerprint` (string, optional) — a keyed HMAC of the matched value, also on each `discoveries[]` entry. It is opaque: only equal values match, and nothing can be read back from it. The same value in two places gets two `id`s and one fingerprint, so use it to track a secret across files and commits. Absent unless a fingerprint key is configured and the client is allowed fingerprints (see [Auth](#auth)).
 - `verdict` (string) — `"confirmed"`, `"dismissed"`, or `"unreviewed"`. **`unreviewed`** is a finding the LLM returned no usable verdict for (it omitted it, or returned an unparseable/unknown verdict); confidence is always `0`. It is **neither confirmed nor dismissed** — do **not** alert on it as a credential, and do **not** treat it as clean. Retry the scan (the model is non-deterministic; a re-run usually returns a real verdict) or route it to a human. Rare in practice; `atalaia_llm_missing_verdict_total` counts these.
 - `confidence` (float, 0-1) — model's stated confidence in the verdict. Sentinel and verified short-circuits use `1.0`; `unreviewed` gap-fills use `0.0`.
 - `reason` (string, ≤ 280 chars) — one-sentence rationale from the model, or a fixed string for short-circuits and gap-fills. Any verbatim occurrence of the raw match is scrubbed to its redacted preview before the reason leaves the process, so the raw secret never rides out in the explanation.
@@ -371,7 +380,7 @@ for _, v := range resp.Verdicts {
 | 200 | Adjudication succeeded. Body is `CheckResponse`. A partial scan (some detector failed but findings were still produced) is still a 200; check `stats.detector_errors`. |
 | 400 | Invalid body, missing diff, unsupported Content-Type. |
 | 413 | Body over `server.max_body_bytes` (a body exactly at the cap is accepted). Split the diff and send the parts. Retrying the same body fails again. |
-| 401 | `server.auth_token` set, request missing or wrong. |
+| 401 | A token is configured and the request has none, or one that matches no client. |
 | 502 | LLM call failed (upstream timeout, parse error, transport error). Response body has an `{"error": "..."}` shape with the underlying message. |
 | 503 | Not adjudicated, **retry with backoff**. Either the LLM queue is full (`llm.queue_max` reached), or the scan was inconclusive — every detector failed and nothing was found, so atalaia fails closed rather than return a false "clean". |
 

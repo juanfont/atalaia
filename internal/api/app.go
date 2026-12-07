@@ -88,7 +88,11 @@ func NewApp(_ context.Context, d Deps) (*App, error) {
 		version:      d.Version,
 		logger:       log.Logger,
 	}
-	d.Router.HandleFunc("/check", bearerAuth(d.Config.Server.AuthToken, app.Check)).Methods("POST")
+	creds := credentials(d.Config.Server)
+	if len(creds) == 0 && len(d.Config.Fingerprint.Key) > 0 {
+		app.logger.Warn().Msg("fingerprints are on and /check takes no token: anyone who reaches it can test a guessed value against stored fingerprints")
+	}
+	d.Router.HandleFunc("/check", bearerAuth(creds, app.Check)).Methods("POST")
 	d.Router.HandleFunc("/healthz", app.Healthz).Methods("GET")
 	d.Router.HandleFunc("/readyz", app.Readyz).Methods("GET")
 	d.Router.HandleFunc("/version", app.Version).Methods("GET")

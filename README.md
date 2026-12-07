@@ -173,7 +173,7 @@ atalaia.example.com {
 
 **2. Tailscale-only via the built-in `tsnet` listener.** Set `tailscale.enabled: true` and `tailscale.listen_only: true`. Auth key via `ATALAIA_TAILSCALE_AUTH_KEY`. The host port stays unbound. Only tailnet peers allowed by ACL can reach `/check`. The tailnet is already encrypted, no TLS terminator needed.
 
-Either way, optionally gate `/check` with a bearer token (`server.auth_token`). `/healthz`, `/readyz`, `/version` stay open so orchestrator probes work without secrets. `/metrics` is on its own listener (`observability.metrics_addr`) so the main port can be locked down without losing scrape access.
+Either way, optionally gate `/check` with bearer tokens, one per named client (`server.clients`). Only a client declared with `fingerprints: true` receives fingerprints. `/healthz`, `/readyz`, `/version` stay open so orchestrator probes work without secrets. `/metrics` is on its own listener (`observability.metrics_addr`) so the main port can be locked down without losing scrape access.
 
 ## Integration
 

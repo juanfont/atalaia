@@ -25,6 +25,7 @@ import (
 func (a *App) Check(w http.ResponseWriter, r *http.Request) {
 	start := time.Now()
 	reqID := requestID(r)
+	caller := clientFrom(r.Context())
 	w.Header().Set("X-Request-ID", reqID)
 
 	diff, deep, err := readCheckRequest(r, a.config.Server.MaxBodyBytes)
@@ -85,8 +86,13 @@ func (a *App) Check(w http.ResponseWriter, r *http.Request) {
 		metrics.CheckDurationSeconds.WithLabelValues("llm").Observe(result.LLMLatency.Seconds())
 	}
 
-	fp := func(v string) string {
-		return fingerprint.Of(a.config.Fingerprint.Key, a.config.Fingerprint.Version, v)
+	// A client without the capability gets no fingerprint at all: with
+	// one it could submit a guess and compare it to stored fingerprints.
+	fp := func(string) string { return "" }
+	if caller.fingerprints {
+		fp = func(v string) string {
+			return fingerprint.Of(a.config.Fingerprint.Key, a.config.Fingerprint.Version, v)
+		}
 	}
 	verdicts := mergeVerdicts(deduped, result.Verdicts, fp)
 	confirmed, dismissed, unreviewed := countVerdicts(verdicts)
@@ -176,6 +182,7 @@ func (a *App) Check(w http.ResponseWriter, r *http.Request) {
 
 	a.logger.Info().
 		Str("request_id", reqID).
+		Str("client", caller.name).
 		Str("remote_addr", r.RemoteAddr).
 		Int("diff_bytes", len(diff)).
 		Int("raw_findings", len(raw)).
@@ -192,7 +199,7 @@ func (a *App) Check(w http.ResponseWriter, r *http.Request) {
 		Int("discoveries", len(discoveries)).
 		Msg("check")
 
-	a.writeAudit(reqID, r, diff, raw, deduped, deepRaw, &resp)
+	a.writeAudit(reqID, caller.name, r, diff, raw, deduped, deepRaw, &resp)
 }
 
 // Healthz is the liveness probe: it returns 200 as long as the process
@@ -252,7 +259,7 @@ func (a *App) Version(w http.ResponseWriter, r *http.Request) {
 // writeAudit fans the just-finished response out to the audit sink.
 // Raw matches are populated only when observability.audit.reveal_matches
 // is true — otherwise entries carry preview only.
-func (a *App) writeAudit(reqID string, r *http.Request, diff []byte, raw []detector.Finding, deduped []detector.DedupedFinding, discoveries []llm.Discovery, resp *apitypes.CheckResponse) {
+func (a *App) writeAudit(reqID, clientName string, r *http.Request, diff []byte, raw []detector.Finding, deduped []detector.DedupedFinding, discoveries []llm.Discovery, resp *apitypes.CheckResponse) {
 	if a.audit == nil {
 		return
 	}
@@ -299,6 +306,7 @@ func (a *App) writeAudit(reqID string, r *http.Request, diff []byte, raw []detec
 
 	entry := audit.Entry{
 		RequestID:    reqID,
+		Client:       clientName,
 		RemoteAddr:   r.RemoteAddr,
 		DiffBytes:    len(diff),
 		DetectorsRun: resp.Stats.DetectorsRun,

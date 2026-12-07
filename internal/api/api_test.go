@@ -20,6 +20,8 @@ import (
 	"github.com/juanfont/atalaia/internal/detector"
 	"github.com/juanfont/atalaia/internal/llm"
 	"github.com/juanfont/atalaia/internal/types"
+	"github.com/rs/zerolog"
+	"github.com/rs/zerolog/log"
 )
 
 // fakeAdjudicator is a deterministic stand-in for the API tests. It
@@ -661,11 +663,11 @@ func newDeepReviewTestServer(t *testing.T, deep DeepScanner, adj *fakeAdjudicato
 	return newDeepFingerprintTestServer(t, deep, adj, review, types.FingerprintConfig{})
 }
 
-func newDeepFingerprintTestServer(t *testing.T, deep DeepScanner, adj *fakeAdjudicator, review bool, fp types.FingerprintConfig) *httptest.Server {
+func newDeepFingerprintTestServer(t *testing.T, deep DeepScanner, adj *fakeAdjudicator, review bool, fp types.FingerprintConfig, clients ...types.ClientConfig) *httptest.Server {
 	t.Helper()
 	cfg := &types.Config{
 		Fingerprint: fp,
-		Server:      types.ServerConfig{MaxBodyBytes: 1 << 20},
+		Server:      types.ServerConfig{MaxBodyBytes: 1 << 20, Clients: clients},
 		Detectors:   types.DetectorsConfig{Enabled: []string{"gitleaks"}},
 		LLM:         types.LLMConfig{Model: "test-model", DeepScan: types.DeepScanConfig{Review: review}},
 	}
@@ -1337,5 +1339,174 @@ func TestCheck_TooLargeJSONReturns413(t *testing.T) {
 	}
 	if code, _ := postStatus(t, srv, "application/json", mk(1024)); code == http.StatusRequestEntityTooLarge {
 		t.Fatalf("exactly 1024 bytes must be accepted, got 413")
+	}
+}
+
+const (
+	panopticonToken = "panopticon-token-0123456789"
+	watcherToken    = "watcher-token-0123456789"
+	legacyToken     = "legacy-token-0123456789"
+)
+
+// newClientsServer has a fingerprint key, one client allowed
+// fingerprints, one plain client and the legacy auth_token.
+func newClientsServer(t *testing.T, aw audit.Writer, auditPath string) *httptest.Server {
+	t.Helper()
+	srv := newTestServerWith(t, &fakeAdjudicator{}, fakeReachability{ready: true}, func(c *types.Config) {
+		c.Fingerprint = types.FingerprintConfig{Key: []byte(fingerprintTestKey), Version: "v1"}
+		c.Server.AuthToken = legacyToken
+		c.Server.Clients = []types.ClientConfig{
+			{Name: "panopticon", Token: panopticonToken, Fingerprints: true},
+			{Name: "gitlab-watcher", Token: watcherToken},
+		}
+		if auditPath != "" {
+			c.Observability.Audit = types.AuditConfig{Enabled: true, Path: auditPath}
+		}
+	}, aw)
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+func postAs(t *testing.T, srv *httptest.Server, token string) (int, []byte) {
+	t.Helper()
+	req, _ := http.NewRequest(http.MethodPost, srv.URL+"/check", strings.NewReader(fingerprintDiff))
+	req.Header.Set("Content-Type", "text/x-diff")
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("POST: %v", err)
+	}
+	defer resp.Body.Close()
+	raw, _ := io.ReadAll(resp.Body)
+	return resp.StatusCode, raw
+}
+
+func TestClients_FingerprintsOnlyForClientsAllowedThem(t *testing.T) {
+	srv := newClientsServer(t, nil, "")
+	for _, tc := range []struct {
+		name, token string
+		want        bool
+	}{
+		{"fingerprint client", panopticonToken, true},
+		{"plain client", watcherToken, false},
+		{"legacy auth_token", legacyToken, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			code, raw := postAs(t, srv, tc.token)
+			if code != http.StatusOK {
+				t.Fatalf("status=%d body=%s", code, raw)
+			}
+			var out apitypes.CheckResponse
+			if err := json.Unmarshal(raw, &out); err != nil {
+				t.Fatalf("decode: %v", err)
+			}
+			if len(out.Verdicts) == 0 {
+				t.Fatal("no verdicts")
+			}
+			if got := strings.Contains(string(raw), `"fingerprint"`); got != tc.want {
+				t.Errorf("fingerprint in response = %v, want %v: %s", got, tc.want, raw)
+			}
+			if tc.want && out.Verdicts[0].Fingerprint == "" {
+				t.Error("empty fingerprint")
+			}
+		})
+	}
+}
+
+func TestClients_WrongOrMissingTokenIs401(t *testing.T) {
+	srv := newClientsServer(t, nil, "")
+	for _, token := range []string{"", "wrong-token", panopticonToken + "x", panopticonToken[:10]} {
+		if code, raw := postAs(t, srv, token); code != http.StatusUnauthorized {
+			t.Errorf("token %q: status=%d, want 401 (%s)", token, code, raw)
+		}
+	}
+}
+
+func TestClients_DeepDiscoveryFingerprintGated(t *testing.T) {
+	srv := newDeepFingerprintTestServer(t, deepURLCandidate(), &fakeAdjudicator{}, false,
+		types.FingerprintConfig{Key: []byte(fingerprintTestKey), Version: "v1"},
+		types.ClientConfig{Name: "panopticon", Token: panopticonToken, Fingerprints: true},
+		types.ClientConfig{Name: "gitlab-watcher", Token: watcherToken})
+	defer srv.Close()
+	for token, want := range map[string]bool{panopticonToken: true, watcherToken: false} {
+		req, _ := http.NewRequest(http.MethodPost, srv.URL+"/check?deep=1", strings.NewReader(apiDeepDiff))
+		req.Header.Set("Content-Type", "text/x-diff")
+		req.Header.Set("Authorization", "Bearer "+token)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		var out apitypes.CheckResponse
+		if err := json.Unmarshal(raw, &out); err != nil || len(out.Discoveries) != 1 {
+			t.Fatalf("want one discovery: %v %s", err, raw)
+		}
+		if got := out.Discoveries[0].Fingerprint != ""; got != want {
+			t.Errorf("discovery fingerprint = %v, want %v", got, want)
+		}
+	}
+}
+
+func TestClients_NameInAuditAndLogNotToken(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "audit.jsonl")
+	aw, err := audit.New(types.AuditConfig{Enabled: true, Path: path})
+	if err != nil {
+		t.Fatalf("audit: %v", err)
+	}
+	var logs bytes.Buffer
+	prev := log.Logger
+	log.Logger = zerolog.New(&logs)
+	t.Cleanup(func() { log.Logger = prev })
+
+	srv := newClientsServer(t, aw, path)
+	if code, raw := postAs(t, srv, watcherToken); code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", code, raw)
+	}
+	logged, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("audit log: %v", err)
+	}
+	if !strings.Contains(string(logged), `"client":"gitlab-watcher"`) {
+		t.Errorf("audit line lacks the client name: %s", logged)
+	}
+	if !strings.Contains(logs.String(), `"client":"gitlab-watcher"`) {
+		t.Errorf("log line lacks the client name: %s", logs.String())
+	}
+	for _, out := range []string{string(logged), logs.String()} {
+		for _, tok := range []string{watcherToken, panopticonToken, legacyToken} {
+			if strings.Contains(out, tok) {
+				t.Errorf("a token reached the audit or the log")
+			}
+		}
+	}
+}
+
+func TestClients_NoTokensStaysOpenWithFingerprints(t *testing.T) {
+	srv := newTestServerWith(t, &fakeAdjudicator{}, fakeReachability{ready: true}, func(c *types.Config) {
+		c.Fingerprint = types.FingerprintConfig{Key: []byte(fingerprintTestKey), Version: "v1"}
+	}, nil)
+	defer srv.Close()
+	code, raw := postAs(t, srv, "")
+	if code != http.StatusOK {
+		t.Fatalf("status=%d, want 200 with no tokens configured", code)
+	}
+	if !strings.Contains(string(raw), `"fingerprint"`) {
+		t.Errorf("no tokens configured must keep today's fingerprints: %s", raw)
+	}
+}
+
+func TestClients_OnlyClientsNoLegacy(t *testing.T) {
+	srv := newTestServerWith(t, &fakeAdjudicator{}, fakeReachability{ready: true}, func(c *types.Config) {
+		c.Server.Clients = []types.ClientConfig{{Name: "panopticon", Token: panopticonToken, Fingerprints: true}}
+	}, nil)
+	defer srv.Close()
+	if code, _ := postAs(t, srv, ""); code != http.StatusUnauthorized {
+		t.Errorf("clients declared without auth_token must still require a token, got %d", code)
+	}
+	if code, _ := postAs(t, srv, panopticonToken); code != http.StatusOK {
+		t.Errorf("declared client refused: %d", code)
 	}
 }

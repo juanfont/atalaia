@@ -384,3 +384,125 @@ func TestFingerprintVersionCharset(t *testing.T) {
 		t.Fatalf("want an error naming fingerprint.version, got %v", err)
 	}
 }
+
+func loadClients(t *testing.T, file string, env map[string]string) (*Config, error) {
+	t.Helper()
+	resetViper()
+	for k, v := range env {
+		t.Setenv(k, v)
+	}
+	if err := ReadViperConfig(file, true); err != nil {
+		t.Fatalf("ReadViperConfig: %v", err)
+	}
+	return GetConfig()
+}
+
+func TestClientsFromYAMLAndEnv(t *testing.T) {
+	cfg, err := loadClients(t, "testdata/clients.yaml", map[string]string{
+		"ATALAIA_CLIENT_PANOPTICON_TOKEN":     "panopticon-token\n",
+		"ATALAIA_CLIENT_GITLAB_WATCHER_TOKEN": "watcher-token",
+	})
+	if err != nil {
+		t.Fatalf("GetConfig: %v", err)
+	}
+	want := []ClientConfig{
+		{Name: "panopticon", Token: "panopticon-token", Fingerprints: true},
+		{Name: "gitlab-watcher", Token: "watcher-token", Fingerprints: false},
+	}
+	if len(cfg.Server.Clients) != len(want) {
+		t.Fatalf("got %d clients, want %d", len(cfg.Server.Clients), len(want))
+	}
+	for i, w := range want {
+		if cfg.Server.Clients[i] != w {
+			t.Errorf("client %d: name %q fingerprints %v, want %q %v (or the token differs)",
+				i, cfg.Server.Clients[i].Name, cfg.Server.Clients[i].Fingerprints, w.Name, w.Fingerprints)
+		}
+	}
+}
+
+func TestClientsNoneDeclared(t *testing.T) {
+	cfg, err := loadClients(t, "testdata/minimal.yaml", nil)
+	if err != nil {
+		t.Fatalf("GetConfig: %v", err)
+	}
+	if len(cfg.Server.Clients) != 0 {
+		t.Errorf("got %d clients, want none", len(cfg.Server.Clients))
+	}
+}
+
+func TestClientTokenMissingRefused(t *testing.T) {
+	_, err := loadClients(t, "testdata/clients.yaml", map[string]string{
+		"ATALAIA_CLIENT_PANOPTICON_TOKEN":     "panopticon-token",
+		"ATALAIA_CLIENT_GITLAB_WATCHER_TOKEN": "  ",
+	})
+	if err == nil || !strings.Contains(err.Error(), "ATALAIA_CLIENT_GITLAB_WATCHER_TOKEN") {
+		t.Fatalf("want an error naming ATALAIA_CLIENT_GITLAB_WATCHER_TOKEN, got %v", err)
+	}
+}
+
+func TestClientDuplicateNamesRefused(t *testing.T) {
+	_, err := loadClients(t, "testdata/clients-duplicate.yaml", map[string]string{
+		"ATALAIA_CLIENT_PANOPTICON_TOKEN": "panopticon-token",
+	})
+	if err == nil || !strings.Contains(err.Error(), "duplicate") {
+		t.Fatalf("want a duplicate-name error, got %v", err)
+	}
+}
+
+func TestClientBadNameRefused(t *testing.T) {
+	_, err := loadClients(t, "testdata/clients-bad-name.yaml", map[string]string{
+		"ATALAIA_CLIENT_GITLAB_WATCHER_TOKEN": "watcher-token",
+	})
+	if err == nil || !strings.Contains(err.Error(), "Gitlab_Watcher") {
+		t.Fatalf("want an error naming the bad client name, got %v", err)
+	}
+}
+
+func TestClientReservedNameRefused(t *testing.T) {
+	_, err := loadClients(t, "testdata/clients-reserved-name.yaml", map[string]string{
+		"ATALAIA_CLIENT_LEGACY_TOKEN": "legacy-token",
+	})
+	if err == nil || !strings.Contains(err.Error(), "reserved") {
+		t.Fatalf("want a reserved-name error, got %v", err)
+	}
+}
+
+func TestClientSharedTokenRefused(t *testing.T) {
+	for name, env := range map[string]map[string]string{
+		"two clients": {
+			"ATALAIA_CLIENT_PANOPTICON_TOKEN":     "same-token",
+			"ATALAIA_CLIENT_GITLAB_WATCHER_TOKEN": "same-token",
+		},
+		"client and auth_token": {
+			"ATALAIA_CLIENT_PANOPTICON_TOKEN":     "same-token",
+			"ATALAIA_CLIENT_GITLAB_WATCHER_TOKEN": "watcher-token",
+			"ATALAIA_SERVER_AUTH_TOKEN":           "same-token",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := loadClients(t, "testdata/clients.yaml", env)
+			if err == nil || !strings.Contains(err.Error(), "same token") {
+				t.Fatalf("want a shared-token error, got %v", err)
+			}
+			if strings.Contains(err.Error(), "same-token") {
+				t.Error("the error repeats the token")
+			}
+		})
+	}
+}
+
+func TestClientTokenOnlyFromEnv(t *testing.T) {
+	err := ValidateAuthKeyNotInFile("testdata/client-token-in-yaml.yaml")
+	if err == nil || !strings.Contains(err.Error(), "ATALAIA_CLIENT_PANOPTICON_TOKEN") {
+		t.Fatalf("want a refusal naming ATALAIA_CLIENT_PANOPTICON_TOKEN, got %v", err)
+	}
+	if strings.Contains(err.Error(), "leaked-into-yaml") {
+		t.Error("the error repeats the token")
+	}
+}
+
+func TestClientTokenEnv(t *testing.T) {
+	if got := ClientTokenEnv("gitlab-watcher"); got != "ATALAIA_CLIENT_GITLAB_WATCHER_TOKEN" {
+		t.Errorf("ClientTokenEnv = %q", got)
+	}
+}

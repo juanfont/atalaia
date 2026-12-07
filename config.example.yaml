@@ -12,7 +12,18 @@ server:
   # auth_token gates /check with Authorization: Bearer <token>.
   # /healthz, /readyz and /version stay open for orchestrator probes.
   # Set this via ATALAIA_SERVER_AUTH_TOKEN rather than the YAML.
+  # Its caller is the client "legacy", which never gets fingerprints.
   auth_token: ""
+  # clients are named callers of /check, each with its own token. The
+  # token comes only from ATALAIA_CLIENT_<NAME>_TOKEN (name upper-cased,
+  # hyphens as underscores); a token in this file is refused at startup.
+  # Names are lowercase letters and digits joined by single hyphens.
+  # fingerprints (default false) lets a client read the fingerprint of
+  # what it submits. Grant it only to the client that stores them.
+  # clients:
+  #   - name: panopticon          # ATALAIA_CLIENT_PANOPTICON_TOKEN
+  #     fingerprints: true
+  #   - name: gitlab-watcher      # ATALAIA_CLIENT_GITLAB_WATCHER_TOKEN
 
 detectors:
   enabled: [gitleaks, trufflehog]   # add "kingfisher" when installed
@@ -113,6 +124,7 @@ observability:
 
 # Keyed HMAC of each finding's value, so a client can tell it is the same
 # secret in several places without holding it. Empty turns it off.
+# Only clients with fingerprints: true receive them (see server.clients).
 fingerprint:
   key: ""        # only from ATALAIA_FINGERPRINT_KEY; 32 bytes or more
   version: v1    # prefix on every fingerprint; bump it when the key rotates

@@ -49,8 +49,11 @@ type Discovery struct {
 
 // Entry is one JSONL record per /check call.
 type Entry struct {
-	Timestamp    string    `json:"timestamp"`
-	RequestID    string    `json:"request_id"`
+	Timestamp string `json:"timestamp"`
+	RequestID string `json:"request_id"`
+	// Client names the authenticated caller, never its token. Empty
+	// when /check takes no token.
+	Client       string    `json:"client,omitempty"`
 	RemoteAddr   string    `json:"remote_addr,omitempty"`
 	DiffBytes    int       `json:"diff_bytes"`
 	DetectorsRun []string  `json:"detectors_run"`

@@ -47,9 +47,9 @@ ReadWritePaths=/var/lib/atalaia
 WantedBy=multi-user.target
 ```
 
-Secrets (`ATALAIA_SERVER_AUTH_TOKEN`, `ATALAIA_TAILSCALE_AUTH_KEY`, `ATALAIA_FINGERPRINT_KEY`) go in `/etc/atalaia/atalaia.env` (mode `0600`), pulled in via `EnvironmentFile=`. Keep them out of the YAML.
+Secrets (`ATALAIA_CLIENT_<NAME>_TOKEN`, `ATALAIA_SERVER_AUTH_TOKEN`, `ATALAIA_TAILSCALE_AUTH_KEY`, `ATALAIA_FINGERPRINT_KEY`) go in `/etc/atalaia/atalaia.env` (mode `0600`), pulled in via `EnvironmentFile=`. Keep them out of the YAML.
 
-Generate the fingerprint key once, for example with `openssl rand -base64 48`. It must be at least 32 bytes and identical across restarts and replicas. Clients dedupe on the fingerprint, so a new key makes every known secret look new. To rotate, bump `fingerprint.version` and accept that dedup starts over. Anyone holding the `/check` token can learn the fingerprint of any value they submit, so the token protects stored fingerprints too.
+Generate the fingerprint key once, for example with `openssl rand -base64 48`. It must be at least 32 bytes and identical across restarts and replicas. Clients dedupe on the fingerprint, so a new key makes every known secret look new. To rotate, bump `fingerprint.version` and accept that dedup starts over. A client allowed fingerprints can learn the fingerprint of any value it submits, and so test a guess against fingerprints stored elsewhere. Give each caller its own client and grant `fingerprints: true` only to the one that stores them. That client's token protects stored fingerprints too.
 
 vLLM is a sibling `vllm.service`.
 
@@ -188,7 +188,27 @@ Tag the Atalaia node (`tag:atalaia`) and the caller (`tag:webhook-watcher`). Gra
 
 ### Auth
 
-`ATALAIA_SERVER_AUTH_TOKEN` (or `server.auth_token`) turns on bearer-token auth on `/check`. Probes and `/version` stay open so orchestrators don't need the secret.
+Any configured token turns on bearer-token auth on `/check`. Probes and `/version` stay open so orchestrators don't need the secret.
+
+Declare one client per caller under `server.clients` and give each its own token in the environment:
+
+```yaml
+server:
+  clients:
+    - name: panopticon
+      fingerprints: true
+    - name: gitlab-watcher
+    - name: ci
+```
+
+```sh
+# /etc/atalaia/atalaia.env, mode 0600
+ATALAIA_CLIENT_PANOPTICON_TOKEN=...
+ATALAIA_CLIENT_GITLAB_WATCHER_TOKEN=...
+ATALAIA_CLIENT_CI_TOKEN=...
+```
+
+Generate each token with, for example, `openssl rand -base64 32`. Startup refuses a declared client without a token, a token in the YAML, a repeated name and two callers sharing a token. Logs and audit entries name the client. `ATALAIA_SERVER_AUTH_TOKEN` still works as the client `legacy`, without fingerprints: move callers off it one at a time.
 
 ```http
 POST /check HTTP/1.1
@@ -539,6 +559,6 @@ func notify(projectID int, sha string, v verdict) {
 
 - [ ] Atalaia + LLM healthchecked from your monitoring. Scrape `/metrics`, alert on `atalaia_check_requests_total{status="5xx"}` non-zero, on `atalaia_detector_errors_total` ticking up (scans failing/timing out), on `atalaia_llm_queue_depth` saturating, on `atalaia_llm_missing_verdict_total` ticking up.
 - [ ] Watcher retries Atalaia 503s with backoff and alerts on un-adjudicated commits, rather than treating them as clean. Watcher bounds its own concurrent `/check` calls.
-- [ ] `ATALAIA_SERVER_AUTH_TOKEN` rotated whenever the watcher's credential is rotated.
+- [ ] Each caller has its own client token, rotated with that caller's credential. Only the client that stores fingerprints has `fingerprints: true`.
 - [ ] Audit log opted in *only* on a separate, restricted volume. Raw matches land there when `observability.audit.reveal_matches: true`.
 - [ ] Detector binaries (trufflehog, kingfisher) pinned via the container image or Makefile. Bump deliberately, not on every release.

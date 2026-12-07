@@ -10,6 +10,20 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versioning: [S
   matched value, so one secret can be followed across files and commits
   while the `id` stays per location. It is absent unless a key is
   configured.
+- **Named clients, each with its own token.** `server.clients` lists
+  callers by name; each token comes from `ATALAIA_CLIENT_<NAME>_TOKEN`
+  only, and a token in the YAML is refused at startup. Log lines and
+  audit entries name the client. Tokens are compared as SHA-256 digests,
+  so neither content nor length leaks.
+
+### Changed
+
+- **Fingerprints go only to clients allowed them.** A client declared
+  with `fingerprints: true` gets them. Every other client, including the
+  one authenticated by `server.auth_token` (now the client `legacy`),
+  gets no `fingerprint` field. Anyone who could read fingerprints could
+  submit a guessed value and compare it with stored ones. With no token
+  configured, `/check` stays open and returns fingerprints as before.
 
 ### Fixed
 
