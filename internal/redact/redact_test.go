@@ -206,3 +206,42 @@ func TestPreview_MySQLDSN(t *testing.T) {
 		t.Fatalf("unexpected DSN preview: %s", got)
 	}
 }
+
+// Short query values are parameters, not secrets: masking them rewrote
+// every occurrence across the reason, even inside words.
+func TestScrub_ShortQueryValuesLeftAlone(t *testing.T) {
+	secret := "https://acct.blob.core.windows.net/c?sp=r&sr=b&sig=Ab%2BcD9eF7gH5iJ3kL1"
+	reason := "The reader role holds a SAS signature Ab%2BcD9eF7gH5iJ3kL1 for blob b"
+	got := Scrub(reason, secret)
+	for _, keep := range []string{"The reader role", "for blob b"} {
+		if !strings.Contains(got, keep) {
+			t.Errorf("Scrub mangled %q: %q", keep, got)
+		}
+	}
+	if strings.Contains(got, "Ab%2BcD9eF7gH5iJ3kL1") {
+		t.Errorf("Scrub kept the long query value: %q", got)
+	}
+}
+
+// Short userinfo and DSN parts are real credentials, but only whole
+// tokens of them are masked, never pieces of other words.
+func TestScrub_ShortCredentialPartsAsWholeTokens(t *testing.T) {
+	for _, secret := range []string{
+		"https://admin:p4ss!@db.internal/x",
+		"admin:p4ss!@tcp(db.internal:3306)/orders",
+	} {
+		reason := "Password p4ss! for admin, unlike the word p4ssword or the administrator"
+		got := Scrub(reason, secret)
+		if strings.Contains(got, "p4ss!") {
+			t.Errorf("%s: short password not masked: %q", secret, got)
+		}
+		if strings.Contains(got, "for admin,") {
+			t.Errorf("%s: short username not masked: %q", secret, got)
+		}
+		for _, keep := range []string{"p4ssword", "administrator"} {
+			if !strings.Contains(got, keep) {
+				t.Errorf("%s: Scrub mangled %q: %q", secret, keep, got)
+			}
+		}
+	}
+}

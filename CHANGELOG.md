@@ -52,8 +52,10 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versioning: [S
   head and tail preview, and a reason quoting its password was not
   scrubbed. Both now parse the value without the quotes or whitespace.
 - **A reason quoting a URL's query value is scrubbed.** Every query
-  value, as written and decoded, and every parameter without `=` is
-  masked, matching what the preview hides.
+  value of 8 characters or more, as written and decoded, and every such
+  parameter without `=` is masked. Shorter values are parameters such
+  as `sp=r`, left alone. A username or password under 8 characters is
+  masked only as a whole word, never inside another one.
 - **A body over `server.max_body_bytes` is now 413, not 400.** Clients
   can tell "split the diff" from "malformed request". A body exactly at
   the cap is still accepted.

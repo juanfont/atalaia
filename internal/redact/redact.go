@@ -8,6 +8,8 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/juanfont/atalaia/internal/fingerprint"
 )
@@ -94,12 +96,49 @@ func Scrub(text, secret string) string {
 	parts := append(credentialParts(secret), credentialParts(fingerprint.Normalise(secret))...)
 	sort.Slice(parts, func(i, j int) bool { return len(parts[i]) > len(parts[j]) })
 	for _, part := range parts {
-		if part != "" {
+		switch {
+		case part == "":
+		case utf8.RuneCountInString(part) >= minPartRunes:
 			text = strings.ReplaceAll(text, part, mask)
+		default:
+			// A short username or password is real, but replacing it
+			// everywhere would also hit pieces of other words.
+			text = replaceWholeToken(text, part)
 		}
 	}
 	return text
 }
+
+// minPartRunes is the length from which a credential part is masked
+// wherever it appears. Shorter query values are parameters (sp=r, sr=b)
+// and are not scrubbed; shorter userinfo and DSN parts are masked only
+// as whole tokens.
+const minPartRunes = 8
+
+// replaceWholeToken masks each occurrence of part bounded by text edges
+// or characters that are neither letters nor digits.
+func replaceWholeToken(text, part string) string {
+	var b strings.Builder
+	for {
+		i := strings.Index(text, part)
+		if i < 0 {
+			b.WriteString(text)
+			return b.String()
+		}
+		end := i + len(part)
+		before, _ := utf8.DecodeLastRuneInString(text[:i])
+		after, _ := utf8.DecodeRuneInString(text[end:])
+		if (i == 0 || !isWordRune(before)) && (end == len(text) || !isWordRune(after)) {
+			b.WriteString(text[:i])
+			b.WriteString(mask)
+		} else {
+			b.WriteString(text[:end])
+		}
+		text = text[end:]
+	}
+}
+
+func isWordRune(r rune) bool { return unicode.IsLetter(r) || unicode.IsDigit(r) }
 
 // replacement is what Scrub puts in place of a value: its preview, or
 // the mask alone when the value is already in preview form and previews
@@ -154,21 +193,25 @@ func credentialParts(secret string) []string {
 }
 
 // queryParts returns every query value as written and decoded, and every
-// parameter without "=" whole: Preview masks them all, so a reason
-// quoting one must not show it either.
+// parameter without "=" whole, from minPartRunes long: Preview masks
+// them, so a reason quoting one must not show it either. Shorter values
+// are parameters such as sp=r, and masking them would rewrite every
+// occurrence of the letter across the reason.
 func queryParts(raw string) []string {
 	var parts []string
+	add := func(v string) {
+		if utf8.RuneCountInString(v) >= minPartRunes {
+			parts = append(parts, v)
+		}
+	}
 	for _, p := range strings.Split(raw, "&") {
 		v := p
 		if _, value, ok := strings.Cut(p, "="); ok {
 			v = value
 		}
-		if v == "" {
-			continue
-		}
-		parts = append(parts, v)
+		add(v)
 		if dec, err := url.QueryUnescape(v); err == nil && dec != v {
-			parts = append(parts, dec)
+			add(dec)
 		}
 	}
 	return parts
