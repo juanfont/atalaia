@@ -23,7 +23,8 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versioning: [S
   one authenticated by `server.auth_token` (now the client `legacy`),
   gets no `fingerprint` field. Anyone who could read fingerprints could
   submit a guessed value and compare it with stored ones. With no token
-  configured, `/check` stays open and returns fingerprints as before.
+  configured, `/check` stays open and returns no fingerprints. A key
+  set with no client allowed fingerprints logs a warning at startup.
 
 - **Shorter previews.** `match_preview` keeps a head and tail by length
   in characters: none under 16, two at each end from 16 to 23, four from

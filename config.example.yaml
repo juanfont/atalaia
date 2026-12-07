@@ -124,7 +124,8 @@ observability:
 
 # Keyed HMAC of each finding's value, so a client can tell it is the same
 # secret in several places without holding it. Empty turns it off.
-# Only clients with fingerprints: true receive them (see server.clients).
+# Only authenticated clients with fingerprints: true receive them (see
+# server.clients). Without such a client, fingerprints are off.
 fingerprint:
   key: ""        # only from ATALAIA_FINGERPRINT_KEY; 32 bytes or more
   version: v1    # prefix on every fingerprint; bump it when the key rotates

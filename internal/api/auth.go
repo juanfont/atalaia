@@ -17,10 +17,10 @@ type client struct {
 	fingerprints bool
 }
 
-// openClient is every caller when no token is configured. It keeps
-// fingerprints, as before clients existed: with no token, anyone who
-// can reach /check is already trusted with everything it returns.
-var openClient = client{fingerprints: true}
+// openClient is every caller when no token is configured. It gets no
+// fingerprints: an unauthenticated caller could submit guessed values
+// and compare their fingerprints with stored ones.
+var openClient = client{}
 
 type clientKey struct{}
 
@@ -54,6 +54,17 @@ func credentials(s types.ServerConfig) []credential {
 		out = append(out, credential{client{name: c.Name, fingerprints: c.Fingerprints}, sha256.Sum256([]byte(c.Token))})
 	}
 	return out
+}
+
+// anyFingerprints reports whether any authenticated client may receive
+// fingerprints.
+func anyFingerprints(creds []credential) bool {
+	for _, c := range creds {
+		if c.fingerprints {
+			return true
+		}
+	}
+	return false
 }
 
 // bearerAuth wraps a handler, requiring `Authorization: Bearer <token>`

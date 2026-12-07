@@ -1084,10 +1084,22 @@ func deepURLCandidate() *fakeDeepScanner {
 
 func TestCheck_DeepDiscoveryCarriesFingerprint(t *testing.T) {
 	key := []byte("0123456789abcdef0123456789abcdef")
-	srv := newDeepFingerprintTestServer(t, deepURLCandidate(), &fakeAdjudicator{}, false, types.FingerprintConfig{Key: key, Version: "v1"})
+	srv := newDeepFingerprintTestServer(t, deepURLCandidate(), &fakeAdjudicator{}, false, types.FingerprintConfig{Key: key, Version: "v1"},
+		types.ClientConfig{Name: "panopticon", Token: panopticonToken, Fingerprints: true})
 	defer srv.Close()
 
-	_, resp := postDeepCheck(t, srv, apiDeepDiff, true)
+	req, _ := http.NewRequest(http.MethodPost, srv.URL+"/check?deep=1", strings.NewReader(apiDeepDiff))
+	req.Header.Set("Content-Type", "text/x-diff")
+	req.Header.Set("Authorization", "Bearer "+panopticonToken)
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	var resp apitypes.CheckResponse
+	if err := json.NewDecoder(res.Body).Decode(&resp); err != nil {
+		t.Fatal(err)
+	}
 	if len(resp.Discoveries) != 1 {
 		t.Fatalf("want one discovery, got %+v", resp.Discoveries)
 	}
@@ -1237,13 +1249,32 @@ func postFingerprintDiff(t *testing.T, srv *httptest.Server) ([]byte, apitypes.C
 	return raw, out
 }
 
+// fingerprintClient is a client allowed fingerprints.
+func fingerprintClient(c *types.Config) {
+	c.Server.Clients = []types.ClientConfig{{Name: "panopticon", Token: panopticonToken, Fingerprints: true}}
+}
+
+func postAsFingerprintClient(t *testing.T, srv *httptest.Server) apitypes.CheckResponse {
+	t.Helper()
+	code, raw := postAs(t, srv, panopticonToken)
+	if code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", code, raw)
+	}
+	var out apitypes.CheckResponse
+	if err := json.Unmarshal(raw, &out); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	return out
+}
+
 func TestCheck_FingerprintSameValueTwoPlaces(t *testing.T) {
 	srv := newTestServerWith(t, &fakeAdjudicator{}, fakeReachability{ready: true}, func(c *types.Config) {
 		c.Fingerprint = types.FingerprintConfig{Key: []byte(fingerprintTestKey), Version: "v1"}
+		fingerprintClient(c)
 	}, nil)
 	defer srv.Close()
 
-	_, out := postFingerprintDiff(t, srv)
+	out := postAsFingerprintClient(t, srv)
 	if len(out.Verdicts) != 2 {
 		t.Fatalf("got %d verdicts, want 2: %+v", len(out.Verdicts), out.Verdicts)
 	}
@@ -1278,10 +1309,11 @@ func TestCheck_FingerprintNotInAudit(t *testing.T) {
 	srv := newTestServerWith(t, &fakeAdjudicator{}, fakeReachability{ready: true}, func(c *types.Config) {
 		c.Fingerprint = types.FingerprintConfig{Key: []byte(fingerprintTestKey), Version: "v1"}
 		c.Observability.Audit = types.AuditConfig{Enabled: true, Path: path}
+		fingerprintClient(c)
 	}, aw)
 	defer srv.Close()
 
-	_, out := postFingerprintDiff(t, srv)
+	out := postAsFingerprintClient(t, srv)
 	fp := out.Verdicts[0].Fingerprint
 	if fp == "" {
 		t.Fatal("no fingerprint in the response")
@@ -1484,7 +1516,7 @@ func TestClients_NameInAuditAndLogNotToken(t *testing.T) {
 	}
 }
 
-func TestClients_NoTokensStaysOpenWithFingerprints(t *testing.T) {
+func TestClients_NoTokensStaysOpenWithoutFingerprints(t *testing.T) {
 	srv := newTestServerWith(t, &fakeAdjudicator{}, fakeReachability{ready: true}, func(c *types.Config) {
 		c.Fingerprint = types.FingerprintConfig{Key: []byte(fingerprintTestKey), Version: "v1"}
 	}, nil)
@@ -1493,8 +1525,8 @@ func TestClients_NoTokensStaysOpenWithFingerprints(t *testing.T) {
 	if code != http.StatusOK {
 		t.Fatalf("status=%d, want 200 with no tokens configured", code)
 	}
-	if !strings.Contains(string(raw), `"fingerprint"`) {
-		t.Errorf("no tokens configured must keep today's fingerprints: %s", raw)
+	if strings.Contains(string(raw), `"fingerprint"`) {
+		t.Errorf("an unauthenticated caller got fingerprints: %s", raw)
 	}
 }
 

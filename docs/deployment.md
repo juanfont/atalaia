@@ -49,7 +49,7 @@ WantedBy=multi-user.target
 
 Secrets (`ATALAIA_CLIENT_<NAME>_TOKEN`, `ATALAIA_SERVER_AUTH_TOKEN`, `ATALAIA_TAILSCALE_AUTH_KEY`, `ATALAIA_FINGERPRINT_KEY`) go in `/etc/atalaia/atalaia.env` (mode `0600`), pulled in via `EnvironmentFile=`. Keep them out of the YAML.
 
-Generate the fingerprint key once, for example with `openssl rand -base64 48`. It must be at least 32 bytes and identical across restarts and replicas. Clients dedupe on the fingerprint, so a new key makes every known secret look new. To rotate, bump `fingerprint.version` and accept that dedup starts over. A client allowed fingerprints can learn the fingerprint of any value it submits, and so test a guess against fingerprints stored elsewhere. Give each caller its own client and grant `fingerprints: true` only to the one that stores them. That client's token protects stored fingerprints too.
+Generate the fingerprint key once, for example with `openssl rand -base64 48`. It must be at least 32 bytes and identical across restarts and replicas. Clients dedupe on the fingerprint, so a new key makes every known secret look new. To rotate, bump `fingerprint.version` and accept that dedup starts over. A client allowed fingerprints can learn the fingerprint of any value it submits, and so test a guess against fingerprints stored elsewhere. Give each caller its own client and grant `fingerprints: true` only to the one that stores them. That client's token protects stored fingerprints too. Without such a client, fingerprints are off even with a key set, and Atalaia warns at startup.
 
 vLLM is a sibling `vllm.service`.
 

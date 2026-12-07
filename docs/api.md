@@ -30,7 +30,7 @@ Each caller is a named client with its own token:
 
 The client's name, never its token, goes into the request's log line and audit entry.
 
-Who gets fingerprints: only a client declared with `fingerprints: true`, and only when a fingerprint key is configured. Every other client, `legacy` included, gets responses with no `fingerprint` field. A fingerprint client can submit a guessed value and compare its fingerprint with stored ones, so grant it only to the client that stores fingerprints. With no token configured at all, `/check` is open and returns fingerprints whenever a key is set, as before.
+Who gets fingerprints: only an authenticated client declared with `fingerprints: true`, and only when a fingerprint key is configured. Every other client, `legacy` included, gets responses with no `fingerprint` field. A fingerprint client can submit a guessed value and compare its fingerprint with stored ones, so grant it only to the client that stores fingerprints. With no token configured at all, `/check` stays open and returns no fingerprints, even with a key set.
 
 ```http
 POST /check HTTP/1.1
