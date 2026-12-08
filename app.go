@@ -13,6 +13,7 @@ import (
 	"github.com/juanfont/atalaia/internal/audit"
 	"github.com/juanfont/atalaia/internal/detector"
 	"github.com/juanfont/atalaia/internal/llm"
+	"github.com/juanfont/atalaia/internal/tree"
 	"github.com/juanfont/atalaia/internal/types"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 	"github.com/rs/zerolog/log"
@@ -110,6 +111,15 @@ func (a *App) Serve() error {
 	}
 	a.audit = auditWriter
 
+	var treeStore *tree.Store
+	if a.config.Server.Tree.Dir != "" {
+		treeStore, err = tree.Open(a.config.Server.Tree.Dir)
+		if err != nil {
+			return fmt.Errorf("init tree scan mode: %w", err)
+		}
+		log.Info().Str("dir", treeStore.Dir()).Int("max_files", a.config.Server.Tree.MaxFiles).Int("max_inflight", a.config.Server.Tree.MaxInflight).Msg("Tree scan mode enabled")
+	}
+
 	mainRouter := mux.NewRouter()
 	if _, err := api.NewApp(context.Background(), api.Deps{
 		Config:       a.config,
@@ -118,6 +128,7 @@ func (a *App) Serve() error {
 		DeepScanner:  deepScanner,
 		Reachability: a.reachability,
 		Audit:        auditWriter,
+		TreeStore:    treeStore,
 		Version:      Version,
 		Router:       mainRouter,
 	}); err != nil {

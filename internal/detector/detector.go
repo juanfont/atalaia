@@ -5,6 +5,8 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"path/filepath"
+	"strings"
 )
 
 // Finding is the canonical, detector-agnostic shape that every adapter
@@ -25,6 +27,46 @@ type Finding struct {
 type Detector interface {
 	Name() string
 	Scan(ctx context.Context, diff []byte) ([]Finding, error)
+}
+
+// TreeFile is one repository file in a tree scan request.
+type TreeFile struct {
+	Path    string
+	Content []byte
+}
+
+// TreeInput bundles a materialized RAM-backed directory (for subprocess
+// detectors) alongside the in-memory file contents (for in-process
+// detectors).
+type TreeInput struct {
+	Dir   string
+	Files []TreeFile
+}
+
+// TreeDetector is implemented by detectors that can scan a directory
+// tree directly rather than a unified diff.
+type TreeDetector interface {
+	Detector
+	ScanTree(ctx context.Context, in TreeInput) ([]Finding, error)
+}
+
+// mapTreePath strips rootDir from reported and returns the slash-separated
+// repository path. Returns ("", false) if reported is empty or does not
+// lie strictly inside rootDir.
+func mapTreePath(rootDir, reported string) (string, bool) {
+	if rootDir == "" || reported == "" {
+		return "", false
+	}
+	cleanRoot := filepath.Clean(rootDir)
+	cleanRep := filepath.Clean(reported)
+	if !strings.HasPrefix(cleanRep, cleanRoot+string(filepath.Separator)) {
+		return "", false
+	}
+	rel, err := filepath.Rel(cleanRoot, cleanRep)
+	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
+		return "", false
+	}
+	return filepath.ToSlash(rel), true
 }
 
 // inProcessDetector is an optional capability. A detector that reports

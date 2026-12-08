@@ -642,3 +642,34 @@ func TestValidateAuthKeyNotInFile_SyntaxVersusShape(t *testing.T) {
 		t.Errorf("a shape error must say what shape, got %v", err)
 	}
 }
+
+func TestTreeConfigDefaultsAndValidation(t *testing.T) {
+	resetViper()
+	if err := ReadViperConfig("testdata/minimal.yaml", true); err != nil {
+		t.Fatalf("ReadViperConfig: %v", err)
+	}
+	cfg, err := GetConfig()
+	if err != nil {
+		t.Fatalf("GetConfig: %v", err)
+	}
+	if cfg.Server.Tree.Dir != "" {
+		t.Errorf("Tree.Dir default = %q, want empty (off)", cfg.Server.Tree.Dir)
+	}
+	if cfg.Server.Tree.MaxFiles != 2000 {
+		t.Errorf("Tree.MaxFiles default = %d, want 2000", cfg.Server.Tree.MaxFiles)
+	}
+	if cfg.Server.Tree.MaxInflight != 1 {
+		t.Errorf("Tree.MaxInflight default = %d, want 1", cfg.Server.Tree.MaxInflight)
+	}
+
+	cfg.Server.Tree.Dir = "/run/atalaia-tree"
+	cfg.Server.Tree.MaxFiles = 0
+	if err := validateConfig(cfg); err == nil || !strings.Contains(err.Error(), "server.tree.max_files") {
+		t.Errorf("max_files=0 must be rejected when tree.dir is set, got %v", err)
+	}
+	cfg.Server.Tree.MaxFiles = 2000
+	cfg.Server.Tree.MaxInflight = 0
+	if err := validateConfig(cfg); err == nil || !strings.Contains(err.Error(), "server.tree.max_inflight") {
+		t.Errorf("max_inflight=0 must be rejected when tree.dir is set, got %v", err)
+	}
+}

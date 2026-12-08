@@ -26,6 +26,14 @@ server:
   #   - name: panopticon          # ATALAIA_CLIENT_PANOPTICON_TOKEN
   #     fingerprints: true
   #   - name: gitlab-watcher      # ATALAIA_CLIENT_GITLAB_WATCHER_TOKEN
+  # tree configures POST /scan/tree (multipart upload of repository files
+  # scanned in native directory mode). Off when dir is empty. dir must sit
+  # on tmpfs (e.g. systemd TemporaryFileSystem=/run/atalaia-tree:mode=0700,size=64M);
+  # Atalaia refuses to start tree mode on a persistent filesystem.
+  tree:
+    dir: ""
+    max_files: 2000               # max file parts per request (413 past this)
+    max_inflight: 1               # max concurrent /scan/tree requests
 
 detectors:
   enabled: [gitleaks, trufflehog]   # add "kingfisher" when installed

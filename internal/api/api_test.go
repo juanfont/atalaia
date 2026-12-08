@@ -81,6 +81,10 @@ func (f *fakeAdjudicator) Adjudicate(_ context.Context, _ []byte, deduped []dete
 	}, nil
 }
 
+func (f *fakeAdjudicator) AdjudicateTree(ctx context.Context, _ []detector.TreeFile, deduped []detector.DedupedFinding) (llm.AdjudicateResult, error) {
+	return f.Adjudicate(ctx, nil, deduped)
+}
+
 func newTestServer(t *testing.T, adj Adjudicator) *httptest.Server {
 	// Default reachability matches the previous /readyz behavior:
 	// "ready" unless the test explicitly says otherwise. Use

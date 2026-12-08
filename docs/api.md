@@ -13,6 +13,7 @@ into `apitypes.CheckResponse` directly.
 | Method | Path | Purpose |
 |---|---|---|
 | POST | `/check` | Adjudicate a unified diff. Returns verdicts + stats. |
+| POST | `/scan/tree` | Scan uploaded repository files in native directory mode (opt-in via `server.tree.dir`). Returns the same `CheckResponse` shape without `discoveries`. |
 | GET | `/healthz` | Liveness probe. Always 200 if the process is up. |
 | GET | `/readyz` | Readiness probe. Probes the LLM, returns 200/503. |
 | GET | `/version` | Atalaia, detector, LLM-model versions. |
@@ -79,7 +80,7 @@ This is for **non-gating callers** — a webhook watcher, not a pre-commit hook.
 
 **The deep read never queues and never fails the request.** It borrows LLM capacity that adjudication is not using. When the backend is busy it comes back `deferred` (nothing scanned) or `partial` (some windows scanned), the shallow `verdicts[]` are returned as a normal `200`, and `stats.deep_scan.status` says which. A busy backend degrades the deep channel; it does not invalidate the scan. See `deep_scan` under `stats`.
 
-**Body size cap**: `server.max_body_bytes` (default 10 MiB). Larger bodies return 400.
+**Body size cap**: `server.max_body_bytes` (default 10 MiB). Larger bodies return 413.
 
 **Diff format**: standard unified diff with `diff --git` / `--- a/path` / `+++ b/path` / `@@` headers. Atalaia walks added lines (`+`) and treats unprefixed blank lines inside a hunk as context (real-world diffs from web APIs and editors that strip trailing whitespace).
 
@@ -488,6 +489,26 @@ A dismissed verdict is not a guarantee. The LLM can be wrong, and the
 `reason` / `confidence` fields are there so the consumer can choose how
 much to trust a given dismissal. A common rule: surface dismissals with
 `confidence < 0.7` for spot-checking, swallow the rest.
+
+## POST /scan/tree
+
+Opt-in whole-tree scanning for callers that want exact file and line positions and native detector path allowlists across a repository's current files. Enabled when `server.tree.dir` is set to a tmpfs directory (Atalaia refuses to start tree mode on a persistent filesystem and cleans leftovers at startup). Behind the same client authentication and fingerprint gating as `/check`.
+
+### Request
+
+`Content-Type: multipart/form-data`. One part per file. Each part's `Content-Disposition` `filename` is the repository-relative path (slash-separated) and its body is the file's contents.
+
+Limits and validation:
+
+- Total body size is capped by `server.max_body_bytes` (413 past the cap).
+- Part count is capped by `server.tree.max_files` (default 2,000; 413 past the cap, split the request).
+- Concurrent tree requests are bounded by `server.tree.max_inflight` (default 1), and tree adjudication waits behind `/check` in the LLM queue so pushes keep their latency.
+- The whole request is rejected with 400 if any path is empty, absolute, contains `.` or `..`, has an empty segment or trailing `/`, contains a NUL or control character, is not valid UTF-8, is not clean, duplicates another path, or collides with a parent directory.
+- `X-Request-ID` is accepted and echoed the same way as `/check`.
+
+### Response
+
+Same `apitypes.CheckResponse` JSON shape as `/check`, without `discoveries[]` or `stats.deep_scan`. Each verdict's `file` is the repository path and `line` is its 1-based line number (first line for multi-line keys).
 
 ## GET /healthz
 

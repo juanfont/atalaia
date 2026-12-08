@@ -6,6 +6,15 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versioning: [S
 
 ### Added
 
+- **Tree scan mode (`POST /scan/tree`).** Opt-in multipart upload of
+  repository files into a per-request RAM-backed tmpfs directory
+  (`server.tree.dir`, verified with `statfs` at startup and cleaned on
+  startup and per request). Runs `gitleaks` per file in process and
+  `trufflehog` / `kingfisher` in native directory mode so exact file
+  and line positions and path allowlists apply across all copies of a
+  secret. Adjudicates from file-backed context at lower LLM queue
+  priority than `/check` and returns the same `CheckResponse` shape
+  (without `discoveries`).
 - **Verdicts and discoveries carry a `fingerprint`.** A keyed HMAC of the
   matched value, so one secret can be followed across files and commits
   while the `id` stays per location. It is absent unless a key is

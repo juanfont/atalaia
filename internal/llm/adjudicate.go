@@ -88,9 +88,91 @@ func (a *Adjudicator) Adjudicate(ctx context.Context, diff []byte, deduped []det
 		truncated = true
 	}
 
-	verdicts := make([]Verdict, 0, len(deduped))
-	var llmBound []detector.DedupedFinding
 	idx := buildFileIndex(diff)
+	verdicts, llmBound := splitShortCircuits(idx, deduped)
+
+	if len(llmBound) == 0 {
+		return AdjudicateResult{
+			Result:    Result{Verdicts: verdicts, LLMInvoked: false},
+			Truncated: truncated,
+		}, nil
+	}
+
+	if err := a.sem.Acquire(ctx); err != nil {
+		return AdjudicateResult{}, err
+	}
+	defer a.sem.Release()
+
+	res, err := a.adjudicateHeld(ctx, diff, llmBound)
+	if err != nil {
+		return AdjudicateResult{}, err
+	}
+	res.Verdicts = append(verdicts, res.Verdicts...)
+	return AdjudicateResult{Result: res, Truncated: truncated}, nil
+}
+
+// AdjudicateTree decides verdicts for findings from /scan/tree using a
+// file index built directly from the uploaded files. Every short-circuit
+// (verified, sentinels, JDK truststore default, paired access key ID)
+// applies identically to Adjudicate.
+//
+// Tree batches acquire the LLM semaphore at low priority one batch at a
+// time so queued /check push requests always jump ahead between calls
+// and are never starved by a multi-batch tree scan.
+func (a *Adjudicator) AdjudicateTree(ctx context.Context, files []detector.TreeFile, deduped []detector.DedupedFinding) (AdjudicateResult, error) {
+	truncated := false
+	if a.maxCount > 0 && len(deduped) > a.maxCount {
+		deduped = deduped[:a.maxCount]
+		truncated = true
+	}
+
+	idx := buildFileIndexFromFiles(files)
+	verdicts, llmBound := splitShortCircuits(idx, deduped)
+	if len(llmBound) == 0 {
+		return AdjudicateResult{
+			Result:    Result{Verdicts: verdicts, LLMInvoked: false},
+			Truncated: truncated,
+		}, nil
+	}
+
+	cb := a.cfg.ContextBudget
+	packed := packBatches(llmBound, idx, cb.FindingContextLines, cb.InputTokens, cb.OutputTokens)
+	batches := make([]PromptData, len(packed))
+	for i, b := range packed {
+		batches[i] = PromptData{Findings: b}
+	}
+	batches = capFindingsPerBatch(batches, a.cfg.MaxFindingsPerCall)
+
+	var (
+		llmVerdicts  []Verdict
+		totalLatency time.Duration
+		totalCalls   int
+	)
+	for i, batch := range batches {
+		if err := a.sem.AcquireLow(ctx); err != nil {
+			return AdjudicateResult{}, err
+		}
+		parsed, calls, latency, err := a.adjudicateBatch(ctx, batch, i, len(batches))
+		a.sem.Release()
+		totalLatency += latency
+		totalCalls += calls
+		if err != nil {
+			return AdjudicateResult{}, err
+		}
+		llmVerdicts = append(llmVerdicts, parsed...)
+	}
+
+	res := Result{
+		Verdicts:   append(verdicts, mergeAndFill(llmBound, llmVerdicts)...),
+		LLMInvoked: true,
+		LLMCalls:   totalCalls,
+		LLMLatency: totalLatency,
+	}
+	return AdjudicateResult{Result: res, Truncated: truncated}, nil
+}
+
+func splitShortCircuits(idx fileIndex, deduped []detector.DedupedFinding) (verdicts []Verdict, llmBound []detector.DedupedFinding) {
+	verdicts = make([]Verdict, 0, len(deduped))
 	for _, d := range deduped {
 		if v, ok := shortCircuit(d); ok {
 			verdicts = append(verdicts, v)
@@ -116,25 +198,7 @@ func (a *Adjudicator) Adjudicate(ctx context.Context, diff []byte, deduped []det
 		}
 		llmBound = append(llmBound, d)
 	}
-
-	if len(llmBound) == 0 {
-		return AdjudicateResult{
-			Result:    Result{Verdicts: verdicts, LLMInvoked: false},
-			Truncated: truncated,
-		}, nil
-	}
-
-	if err := a.sem.Acquire(ctx); err != nil {
-		return AdjudicateResult{}, err
-	}
-	defer a.sem.Release()
-
-	res, err := a.adjudicateHeld(ctx, diff, llmBound)
-	if err != nil {
-		return AdjudicateResult{}, err
-	}
-	res.Verdicts = append(verdicts, res.Verdicts...)
-	return AdjudicateResult{Result: res, Truncated: truncated}, nil
+	return verdicts, llmBound
 }
 
 // adjudicateHeld runs the LLM stage for findings that need the model.
@@ -174,54 +238,12 @@ func (a *Adjudicator) adjudicateHeld(ctx context.Context, diff []byte, llmBound 
 		totalCalls   int
 	)
 	for i, batch := range batches {
-		callCtx := ctx
-		if a.cfg.RequestTimeout > 0 {
-			var cancel func()
-			callCtx, cancel = context.WithTimeout(ctx, a.cfg.RequestTimeout)
-			defer cancel()
-		}
-
-		system, user, err := a.prompt.Render(batch)
-		if err != nil {
-			return Result{}, fmt.Errorf("render batch %d/%d: %w", i+1, len(batches), err)
-		}
-
-		req := ChatRequest{
-			ChatTemplateKwargs:  thinkingParameters(a.cfg.EnableThinking),
-			ThinkingTokenBudget: thinkingBudget(a.cfg.EnableThinking, a.cfg.ThinkingTokenBudget),
-			Model:               a.cfg.Model,
-			Messages: []Message{
-				{Role: "system", Content: system},
-				{Role: "user", Content: user},
-			},
-			MaxTokens:   cb.OutputTokens,
-			Temperature: 0,
-			// ResponseFormat omitted: vLLM's xgrammar wedges on some
-			// small-model + nested-required-fields combinations (see
-			// internal-docs/vllm-host.md). The use-tools path (below)
-			// is the principled fix for backends that support it.
-		}
-		if a.cfg.UseTools {
-			req.Tools = []Tool{VerdictTool()}
-			req.ToolChoice = map[string]any{
-				"type":     "function",
-				"function": map[string]any{"name": VerdictToolName},
-			}
-		}
-
-		start := time.Now()
-		parsed, calls, err := completeParsed(callCtx, a.client, req, func(msg Message) ([]Verdict, error) {
-			if a.cfg.UseTools && len(msg.ToolCalls) > 0 {
-				return parseToolCallVerdicts(msg.ToolCalls)
-			}
-			return parseVerdictResponse(msg.Content)
-		})
-		totalLatency += time.Since(start)
+		parsed, calls, latency, err := a.adjudicateBatch(ctx, batch, i, len(batches))
+		totalLatency += latency
 		totalCalls += calls
 		if err != nil {
-			return Result{}, fmt.Errorf("llm batch %d/%d: %w", i+1, len(batches), err)
+			return Result{}, err
 		}
-
 		llmVerdicts = append(llmVerdicts, parsed...)
 	}
 
@@ -231,6 +253,56 @@ func (a *Adjudicator) adjudicateHeld(ctx context.Context, diff []byte, llmBound 
 		LLMCalls:   totalCalls,
 		LLMLatency: totalLatency,
 	}, nil
+}
+
+func (a *Adjudicator) adjudicateBatch(ctx context.Context, batch PromptData, index, total int) ([]Verdict, int, time.Duration, error) {
+	callCtx := ctx
+	if a.cfg.RequestTimeout > 0 {
+		var cancel func()
+		callCtx, cancel = context.WithTimeout(ctx, a.cfg.RequestTimeout)
+		defer cancel()
+	}
+
+	system, user, err := a.prompt.Render(batch)
+	if err != nil {
+		return nil, 0, 0, fmt.Errorf("render batch %d/%d: %w", index+1, total, err)
+	}
+
+	req := ChatRequest{
+		ChatTemplateKwargs:  thinkingParameters(a.cfg.EnableThinking),
+		ThinkingTokenBudget: thinkingBudget(a.cfg.EnableThinking, a.cfg.ThinkingTokenBudget),
+		Model:               a.cfg.Model,
+		Messages: []Message{
+			{Role: "system", Content: system},
+			{Role: "user", Content: user},
+		},
+		MaxTokens:   a.cfg.ContextBudget.OutputTokens,
+		Temperature: 0,
+		// ResponseFormat omitted: vLLM's xgrammar wedges on some
+		// small-model + nested-required-fields combinations (see
+		// internal-docs/vllm-host.md). The use-tools path (below)
+		// is the principled fix for backends that support it.
+	}
+	if a.cfg.UseTools {
+		req.Tools = []Tool{VerdictTool()}
+		req.ToolChoice = map[string]any{
+			"type":     "function",
+			"function": map[string]any{"name": VerdictToolName},
+		}
+	}
+
+	start := time.Now()
+	parsed, calls, err := completeParsed(callCtx, a.client, req, func(msg Message) ([]Verdict, error) {
+		if a.cfg.UseTools && len(msg.ToolCalls) > 0 {
+			return parseToolCallVerdicts(msg.ToolCalls)
+		}
+		return parseVerdictResponse(msg.Content)
+	})
+	latency := time.Since(start)
+	if err != nil {
+		return nil, calls, latency, fmt.Errorf("llm batch %d/%d: %w", index+1, total, err)
+	}
+	return parsed, calls, latency, nil
 }
 
 // rawVerdict mirrors a single verdict object as it appears on the

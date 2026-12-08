@@ -43,10 +43,22 @@ type ServerConfig struct {
 	// the environment (ATALAIA_SERVER_AUTH_TOKEN) — never the YAML.
 	// It acts as the client "legacy", without fingerprints.
 	AuthToken string
-	// Clients are the named callers allowed on /check. The YAML lists
-	// names and capabilities; each token comes from
+	// Clients are the named callers allowed on /check and /scan/tree.
+	// The YAML lists names and capabilities; each token comes from
 	// ATALAIA_CLIENT_<NAME>_TOKEN only.
 	Clients []ClientConfig
+	// Tree configures POST /scan/tree (RAM-backed directory scanning).
+	// Off when Tree.Dir is empty.
+	Tree TreeConfig
+}
+
+// TreeConfig controls POST /scan/tree. Secrets in a tree request must
+// never land on persistent disk, so Dir is verified to reside on tmpfs
+// at startup. Empty Dir disables tree mode.
+type TreeConfig struct {
+	Dir         string
+	MaxFiles    int
+	MaxInflight int
 }
 
 // ClientConfig is one caller of /check. Fingerprints lets it read the
@@ -348,6 +360,9 @@ func setDefaults() {
 	viper.SetDefault("server.write_timeout", "120s")
 	viper.SetDefault("server.idle_timeout", "120s")
 	viper.SetDefault("server.max_body_bytes", int64(10*1024*1024))
+	viper.SetDefault("server.tree.dir", "")
+	viper.SetDefault("server.tree.max_files", 2000)
+	viper.SetDefault("server.tree.max_inflight", 1)
 
 	// detectors
 	viper.SetDefault("detectors.enabled", []string{"gitleaks", "trufflehog"})
@@ -442,6 +457,11 @@ func readServerConfig() ServerConfig {
 		IdleTimeout:  viper.GetDuration("server.idle_timeout"),
 		MaxBodyBytes: viper.GetInt64("server.max_body_bytes"),
 		AuthToken:    viper.GetString("server.auth_token"),
+		Tree: TreeConfig{
+			Dir:         strings.TrimSpace(viper.GetString("server.tree.dir")),
+			MaxFiles:    viper.GetInt("server.tree.max_files"),
+			MaxInflight: viper.GetInt("server.tree.max_inflight"),
+		},
 	}
 }
 
@@ -614,6 +634,14 @@ func validateConfig(cfg *Config) error {
 
 	if cfg.Server.Listen == "" {
 		errs = append(errs, "server.listen is required")
+	}
+	if cfg.Server.Tree.Dir != "" {
+		if cfg.Server.Tree.MaxFiles < 1 {
+			errs = append(errs, "server.tree.max_files must be >= 1")
+		}
+		if cfg.Server.Tree.MaxInflight < 1 {
+			errs = append(errs, "server.tree.max_inflight must be >= 1")
+		}
 	}
 	if cfg.LLM.Endpoint == "" {
 		errs = append(errs, "llm.endpoint is required")

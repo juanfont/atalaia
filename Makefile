@@ -24,7 +24,7 @@ test-integration:
 	    echo "trufflehog not on PATH. run: make install-trufflehog"; \
 	    exit 1; \
 	}
-	go test -count=1 -timeout 180s ./internal/detector
+	go test -count=1 -timeout 180s ./internal/detector ./internal/api
 
 # End-to-end smoke against a real LLM. Override CONFIG to point at
 # your own config file. Defaults to internal-docs/smoke.yaml.

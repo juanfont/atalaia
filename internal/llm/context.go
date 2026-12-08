@@ -139,6 +139,34 @@ func buildFileIndex(diff []byte) fileIndex {
 	return idx
 }
 
+// buildFileIndexFromFiles builds a fileIndex directly from full file
+// contents (used by /scan/tree, which has no unified diff). Lines are
+// indexed 1-based, matching detector line numbers.
+func buildFileIndexFromFiles(files []detector.TreeFile) fileIndex {
+	idx := make(fileIndex, len(files))
+	for _, f := range files {
+		if f.Path == "" {
+			continue
+		}
+		text := strings.ReplaceAll(string(f.Content), "\r\n", "\n")
+		lines := strings.Split(text, "\n")
+		if len(lines) > 0 && lines[len(lines)-1] == "" {
+			lines = lines[:len(lines)-1]
+		}
+		fl := &fileLines{
+			nums: make([]int, len(lines)),
+			text: make(map[int]string, len(lines)),
+		}
+		for i, line := range lines {
+			ln := i + 1
+			fl.nums[i] = ln
+			fl.text[ln] = line
+		}
+		idx[f.Path] = fl
+	}
+	return idx
+}
+
 // findingContext returns the ±n surrounding new-file lines for a
 // (file, line), formatted as "<num>: <text>" with the matched line
 // highlighted. Returns "" when the file isn't in the diff.
@@ -233,8 +261,9 @@ func packBatches(findings []detector.DedupedFinding, idx fileIndex, contextLines
 		ft := estimateTokens(promptFindingApproxBody(pf))
 		// If this single finding alone exceeds the per-call effective
 		// budget, send it in its own batch — better degraded than
-		// failed.
-		if len(current) > 0 && currentTokens+ft > effective {
+		// failed. When effective <= 0 (no token budget configured), keep
+		// packing into one batch and let capFindingsPerBatch split by count.
+		if effective > 0 && len(current) > 0 && currentTokens+ft > effective {
 			batches = append(batches, current)
 			current = nil
 			currentTokens = 0

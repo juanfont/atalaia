@@ -125,6 +125,27 @@ var (
 		Help:    "Deep-read latency end to end.",
 		Buckets: []float64{0.5, 1, 2, 5, 10, 30, 60, 120, 300},
 	})
+
+	// TreeRequestsTotal counts /scan/tree requests labeled by HTTP status.
+	TreeRequestsTotal = promauto.NewCounterVec(prometheus.CounterOpts{
+		Name: "atalaia_tree_requests_total",
+		Help: "Total /scan/tree requests by HTTP status.",
+	}, []string{"status"})
+
+	// TreeDurationSeconds is the per-stage histogram of /scan/tree
+	// latencies. Stage labels: unpack, detect, llm, total.
+	TreeDurationSeconds = promauto.NewHistogramVec(prometheus.HistogramOpts{
+		Name:    "atalaia_tree_duration_seconds",
+		Help:    "Latency of /scan/tree by stage.",
+		Buckets: []float64{0.05, 0.1, 0.25, 0.5, 1, 2, 5, 10, 30, 60, 120, 300},
+	}, []string{"stage"})
+
+	// TreeFiles is the per-request distribution of files uploaded to /scan/tree.
+	TreeFiles = promauto.NewHistogram(prometheus.HistogramOpts{
+		Name:    "atalaia_tree_files",
+		Help:    "Number of files per /scan/tree request.",
+		Buckets: []float64{1, 10, 50, 100, 250, 500, 1000, 2000},
+	})
 )
 
 // MetricsMiddleware is the request-counting middleware applied to the

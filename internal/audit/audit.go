@@ -56,6 +56,8 @@ type Entry struct {
 	Client       string    `json:"client,omitempty"`
 	RemoteAddr   string    `json:"remote_addr,omitempty"`
 	DiffBytes    int       `json:"diff_bytes"`
+	Files        int       `json:"files,omitempty"`
+	TreeBytes    int       `json:"tree_bytes,omitempty"`
 	DetectorsRun []string  `json:"detectors_run"`
 	RawFindings  int       `json:"raw_findings"`
 	AfterDedup   int       `json:"after_dedup"`

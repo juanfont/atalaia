@@ -8,6 +8,7 @@ import (
 	"github.com/juanfont/atalaia/internal/audit"
 	"github.com/juanfont/atalaia/internal/detector"
 	"github.com/juanfont/atalaia/internal/llm"
+	"github.com/juanfont/atalaia/internal/tree"
 	"github.com/juanfont/atalaia/internal/types"
 	"github.com/rs/zerolog"
 	"github.com/rs/zerolog/log"
@@ -17,6 +18,7 @@ import (
 // *llm.Adjudicator implements it; tests substitute a fake.
 type Adjudicator interface {
 	Adjudicate(ctx context.Context, diff []byte, deduped []detector.DedupedFinding) (llm.AdjudicateResult, error)
+	AdjudicateTree(ctx context.Context, files []detector.TreeFile, deduped []detector.DedupedFinding) (llm.AdjudicateResult, error)
 	Review(ctx context.Context, diff []byte, discoveries []llm.Discovery, wait time.Duration) (llm.ReviewResult, error)
 	Probe(ctx context.Context) error
 	PromptFingerprint() string
@@ -49,6 +51,7 @@ type Deps struct {
 	DeepScanner  DeepScanner
 	Reachability Reachability
 	Audit        audit.Writer
+	TreeStore    *tree.Store
 	Version      string
 	Router       *mux.Router
 }
@@ -61,6 +64,8 @@ type App struct {
 	deepScanner  DeepScanner
 	reachability Reachability
 	audit        audit.Writer
+	treeStore    *tree.Store
+	treeSem      chan struct{} // bounds concurrent /scan/tree requests
 	version      string
 	logger       zerolog.Logger
 }
@@ -77,6 +82,14 @@ func NewApp(_ context.Context, d Deps) (*App, error) {
 	if n := d.Config.Detectors.MaxConcurrentScans; n > 0 {
 		detectSem = make(chan struct{}, n)
 	}
+	var treeSem chan struct{}
+	if d.TreeStore != nil {
+		n := d.Config.Server.Tree.MaxInflight
+		if n < 1 {
+			n = 1
+		}
+		treeSem = make(chan struct{}, n)
+	}
 	app := &App{
 		config:       d.Config,
 		detectors:    d.Detectors,
@@ -85,6 +98,8 @@ func NewApp(_ context.Context, d Deps) (*App, error) {
 		deepScanner:  d.DeepScanner,
 		reachability: d.Reachability,
 		audit:        auditWriter,
+		treeStore:    d.TreeStore,
+		treeSem:      treeSem,
 		version:      d.Version,
 		logger:       log.Logger,
 	}
@@ -93,6 +108,9 @@ func NewApp(_ context.Context, d Deps) (*App, error) {
 		app.logger.Warn().Msg("fingerprints are off: a fingerprint key is set but no client may receive them; declare one under server.clients with fingerprints: true")
 	}
 	d.Router.HandleFunc("/check", bearerAuth(creds, app.Check)).Methods("POST")
+	if d.TreeStore != nil {
+		d.Router.HandleFunc("/scan/tree", bearerAuth(creds, app.ScanTree)).Methods("POST")
+	}
 	d.Router.HandleFunc("/healthz", app.Healthz).Methods("GET")
 	d.Router.HandleFunc("/readyz", app.Readyz).Methods("GET")
 	d.Router.HandleFunc("/version", app.Version).Methods("GET")

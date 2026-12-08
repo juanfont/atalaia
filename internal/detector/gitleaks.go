@@ -81,43 +81,62 @@ func (g *Gitleaks) Scan(ctx context.Context, diff []byte) ([]Finding, error) {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		fragment := sources.Fragment{
-			Raw:       block.Content,
-			FilePath:  block.Path,
-			StartLine: block.StartLine,
-		}
-		for _, f := range g.detector.DetectContext(ctx, detect.Fragment(fragment)) {
-			secret := f.Secret
-			// This rule captures a YAML key/value pair, unlike generic
-			// assignment rules which capture the scalar alone. Normalize
-			// single-line scalars so the same credential deduplicates.
-			if f.RuleID == "kubernetes-secret-yaml" {
-				if _, value, ok := strings.Cut(secret, ":"); ok && !strings.ContainsAny(value, "\r\n") {
-					value = strings.TrimSpace(value)
-					if len(value) >= 2 && (value[0] == '\'' || value[0] == '"') && value[0] == value[len(value)-1] {
-						value = value[1 : len(value)-1]
-					}
-					if value != "" {
-						secret = value
-					}
-				}
-			}
-			// Gitleaks positions the regex match, which can begin several
-			// lines before its secret capture. Report the capture's line.
-			line := f.StartLine
-			if offset := strings.Index(f.Match, secret); offset >= 0 {
-				line += strings.Count(f.Match[:offset], "\n")
-			}
-			out = append(out, Finding{
-				DetectorType: "gitleaks",
-				DetectorName: f.RuleID,
-				Rule:         f.RuleID,
-				File:         f.File,
-				Line:         line,
-				Match:        secret,
-				Verified:     false,
-			})
-		}
+		out = append(out, g.scanFragment(ctx, block.Path, block.StartLine, block.Content)...)
 	}
 	return out, nil
+}
+
+// ScanTree runs gitleaks in process over each file in the tree with its
+// repository path and line 1 as its start.
+func (g *Gitleaks) ScanTree(ctx context.Context, in TreeInput) ([]Finding, error) {
+	var out []Finding
+	for _, f := range in.Files {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		out = append(out, g.scanFragment(ctx, f.Path, 1, string(f.Content))...)
+	}
+	return out, nil
+}
+
+func (g *Gitleaks) scanFragment(ctx context.Context, path string, startLine int, content string) []Finding {
+	fragment := sources.Fragment{
+		Raw:       content,
+		FilePath:  path,
+		StartLine: startLine,
+	}
+	var out []Finding
+	for _, f := range g.detector.DetectContext(ctx, detect.Fragment(fragment)) {
+		secret := f.Secret
+		// This rule captures a YAML key/value pair, unlike generic
+		// assignment rules which capture the scalar alone. Normalize
+		// single-line scalars so the same credential deduplicates.
+		if f.RuleID == "kubernetes-secret-yaml" {
+			if _, value, ok := strings.Cut(secret, ":"); ok && !strings.ContainsAny(value, "\r\n") {
+				value = strings.TrimSpace(value)
+				if len(value) >= 2 && (value[0] == '\'' || value[0] == '"') && value[0] == value[len(value)-1] {
+					value = value[1 : len(value)-1]
+				}
+				if value != "" {
+					secret = value
+				}
+			}
+		}
+		// Gitleaks positions the regex match, which can begin several
+		// lines before its secret capture. Report the capture's line.
+		line := f.StartLine
+		if offset := strings.Index(f.Match, secret); offset >= 0 {
+			line += strings.Count(f.Match[:offset], "\n")
+		}
+		out = append(out, Finding{
+			DetectorType: "gitleaks",
+			DetectorName: f.RuleID,
+			Rule:         f.RuleID,
+			File:         f.File,
+			Line:         line,
+			Match:        secret,
+			Verified:     false,
+		})
+	}
+	return out
 }

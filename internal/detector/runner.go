@@ -2,6 +2,7 @@ package detector
 
 import (
 	"context"
+	"fmt"
 	"sync"
 	"time"
 )
@@ -70,6 +71,65 @@ func Run(ctx context.Context, diff []byte, dets []Detector, sem chan struct{}, s
 				return
 			}
 			findings = append(findings, fs...)
+		}(d)
+	}
+	wg.Wait()
+	return findings, errs
+}
+
+// RunTree scans a directory tree with every detector in parallel using
+// the same subprocess semaphore and per-scan timeout rules as Run.
+// When a detector returns both findings and an error (for example,
+// dropping a finding whose path escaped the request directory), both
+// the valid findings and the error are preserved.
+func RunTree(ctx context.Context, in TreeInput, dets []Detector, sem chan struct{}, scanTimeout time.Duration) ([]Finding, map[string]error) {
+	var (
+		mu       sync.Mutex
+		findings []Finding
+		errs     = map[string]error{}
+		wg       sync.WaitGroup
+	)
+	for _, d := range dets {
+		wg.Add(1)
+		go func(d Detector) {
+			defer wg.Done()
+
+			td, ok := d.(TreeDetector)
+			if !ok {
+				mu.Lock()
+				errs[d.Name()] = fmt.Errorf("%s: tree scan not supported", d.Name())
+				mu.Unlock()
+				return
+			}
+
+			if sem != nil && gated(d) {
+				select {
+				case sem <- struct{}{}:
+					defer func() { <-sem }()
+				case <-ctx.Done():
+					mu.Lock()
+					errs[d.Name()] = ctx.Err()
+					mu.Unlock()
+					return
+				}
+			}
+
+			scanCtx := ctx
+			if scanTimeout > 0 {
+				var cancel func()
+				scanCtx, cancel = context.WithTimeout(ctx, scanTimeout)
+				defer cancel()
+			}
+
+			fs, err := td.ScanTree(scanCtx, in)
+			mu.Lock()
+			defer mu.Unlock()
+			if len(fs) > 0 {
+				findings = append(findings, fs...)
+			}
+			if err != nil {
+				errs[d.Name()] = err
+			}
 		}(d)
 	}
 	wg.Wait()

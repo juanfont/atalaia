@@ -90,6 +90,110 @@ func (t *Trufflehog) Scan(ctx context.Context, diff []byte) ([]Finding, error) {
 	return findings, nil
 }
 
+// trufflehogFilesystemMeta mirrors SourceMetadata.Data.Filesystem emitted
+// by `trufflehog filesystem --json`.
+type trufflehogFilesystemMeta struct {
+	File string `json:"file"`
+	Line int    `json:"line"`
+}
+
+// ScanTree runs `trufflehog filesystem <dir> --json --no-update` against
+// the request's RAM-backed directory so trufflehog reports exact file
+// and line positions and applies path allowlists natively.
+func (t *Trufflehog) ScanTree(ctx context.Context, in TreeInput) ([]Finding, error) {
+	bin := t.cfg.Binary
+	if bin == "" {
+		bin = "trufflehog"
+	}
+
+	args := []string{"filesystem", "--json", "--no-update"}
+	if !t.cfg.Verify {
+		args = append(args, "--no-verification")
+	}
+	if t.cfg.Config != "" {
+		args = append(args, "--config", t.cfg.Config)
+	}
+	for _, d := range t.cfg.IncludeDetectors {
+		args = append(args, "--include-detectors", d)
+	}
+	for _, d := range t.cfg.ExcludeDetectors {
+		args = append(args, "--exclude-detectors", d)
+	}
+	args = append(args, t.cfg.ExtraArgs...)
+	args = append(args, in.Dir)
+
+	cmd := exec.CommandContext(ctx, bin, args...)
+
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		return nil, fmt.Errorf("trufflehog: stdout pipe: %w", err)
+	}
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+
+	if err := cmd.Start(); err != nil {
+		return nil, fmt.Errorf("trufflehog: start %q: %w", bin, err)
+	}
+
+	findings, dropped := parseTrufflehogTreeStream(stdout, in.Dir)
+
+	if err := cmd.Wait(); err != nil {
+		if len(findings) == 0 && dropped == 0 {
+			return nil, fmt.Errorf("trufflehog: %w (stderr: %s)", err, strings.TrimSpace(stderr.String()))
+		}
+	}
+	if dropped > 0 {
+		return findings, fmt.Errorf("trufflehog: dropped %d finding(s) with path outside request directory", dropped)
+	}
+	return findings, nil
+}
+
+// parseTrufflehogTreeStream reads JSONL from `trufflehog filesystem`
+// and strips rootDir from every reported file path. Any finding whose
+// path does not lie under rootDir is dropped and counted.
+func parseTrufflehogTreeStream(r io.Reader, rootDir string) ([]Finding, int) {
+	var out []Finding
+	dropped := 0
+	sc := bufio.NewScanner(r)
+	sc.Buffer(make([]byte, 64*1024), 4*1024*1024)
+	for sc.Scan() {
+		line := bytes.TrimSpace(sc.Bytes())
+		if len(line) == 0 || line[0] != '{' {
+			continue
+		}
+		var res trufflehogResult
+		if err := json.Unmarshal(line, &res); err != nil {
+			continue
+		}
+		match := res.Raw
+		if match == "" {
+			match = res.RawV2
+		}
+		if match == "" {
+			continue
+		}
+		var fsMeta trufflehogFilesystemMeta
+		if rawFS, ok := res.SourceMetadata.Data["Filesystem"]; ok {
+			_ = json.Unmarshal(rawFS, &fsMeta)
+		}
+		repoPath, ok := mapTreePath(rootDir, fsMeta.File)
+		if !ok {
+			dropped++
+			continue
+		}
+		out = append(out, Finding{
+			DetectorType: "trufflehog",
+			DetectorName: res.DetectorName,
+			Rule:         res.DetectorName,
+			File:         repoPath,
+			Line:         fsMeta.Line,
+			Match:        match,
+			Verified:     res.Verified,
+		})
+	}
+	return out, dropped
+}
+
 // parseTrufflehogStream reads JSONL from r and returns canonical
 // findings. file/line metadata is derived by searching the diff for
 // the Raw match value, since `trufflehog stdin` does not preserve
