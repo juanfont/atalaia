@@ -4,6 +4,19 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versioning: [S
 
 ## [Unreleased]
 
+## [0.10.3], 2026-12-09
+
+### Fixed
+
+- **Fallback locations must be confirmed.** v0.10.2 placed a rewritten
+  trufflehog URL by its password alone and a multi-line value by its
+  first line, so a short password or a decoy key earlier in the diff
+  could put the finding on the wrong line and hand the model the wrong
+  context. A multi-line value (trufflehog or kingfisher) now matches
+  only whole within one run of added lines, and a URL's
+  `user:password@` or password counts only on a line that also holds
+  the URL's host. An unconfirmed value stays unlocated.
+
 ## [0.10.2], 2026-12-09
 
 ### Fixed
