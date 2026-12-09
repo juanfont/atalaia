@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -74,7 +75,7 @@ func newManager(t *testing.T, g *gate, c *clock, ready func() bool) (*Manager, s
 	}
 	m := NewManager(testCfg(dir), g.run, ManagerOptions{Now: c.Now, Ready: ready})
 	ctx, cancel := context.WithCancel(context.Background())
-	t.Cleanup(cancel)
+	t.Cleanup(func() { cancel(); m.Wait() })
 	m.Start(ctx)
 	return m, dir
 }
@@ -284,4 +285,86 @@ func TestRunning_RespectsMaxRunning(t *testing.T) {
 	<-g.started
 	close(g.release)
 	waitStatus(t, m, "portal", second.ID, StatusDone)
+}
+
+func TestWait_RemovesJobDataBeforeReturning(t *testing.T) {
+	g := newGate()
+	dir := filepath.Join(t.TempDir(), "sweeps")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	m := NewManager(testCfg(dir), g.run, ManagerOptions{Now: newClock().Now})
+	ctx, cancel := context.WithCancel(context.Background())
+	m.Start(ctx)
+	if _, err := m.Submit("portal", bytes.NewReader(bundleBytes(t))); err != nil {
+		t.Fatal(err)
+	}
+	<-g.started
+	cancel()
+	m.Wait()
+	if e, _ := os.ReadDir(dir); len(e) != 0 {
+		t.Fatalf("job data left after Wait: %v", e)
+	}
+}
+
+func TestSubmit_ConcurrentUploadsCountAgainstQueue(t *testing.T) {
+	g := newGate()
+	m, _ := newManager(t, g, newClock(), nil)
+	b := bundleBytes(t)
+	first, err := m.Submit("portal", bytes.NewReader(b))
+	if err != nil {
+		t.Fatal(err)
+	}
+	<-g.started
+	waitStatus(t, m, "portal", first.ID, StatusRunning)
+	// Two uploads still streaming take both queue slots.
+	type res struct{ err error }
+	var writers []*io.PipeWriter
+	results := make(chan res, 2)
+	for i := 0; i < 2; i++ {
+		pr, pw := io.Pipe()
+		writers = append(writers, pw)
+		go func() { _, err := m.Submit("portal", pr); results <- res{err} }()
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for m.uploadingCount() < 2 && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+	if _, err := m.Submit("portal", bytes.NewReader(b)); !errors.Is(err, ErrQueueFull) {
+		t.Fatalf("third upload: err = %v, want ErrQueueFull while two stream", err)
+	}
+	for _, w := range writers {
+		_, _ = w.Write(b)
+		_ = w.Close()
+	}
+	for i := 0; i < 2; i++ {
+		if r := <-results; r.err != nil {
+			t.Fatalf("streaming upload: %v", r.err)
+		}
+	}
+	close(g.release)
+}
+
+func TestSubmit_ReservesSpaceForUploadsInFlight(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "sweeps")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	cfg := testCfg(dir)
+	cfg.QueueMax = 5
+	// Room for one upload beyond the floor, not two.
+	free := 3*cfg.MaxBundleBytes + cfg.MinFreeBytes - 1
+	m := NewManager(cfg, newGate().run, ManagerOptions{Now: newClock().Now, FreeBytes: func(string) (int64, error) { return free, nil }})
+	pr, pw := io.Pipe()
+	done := make(chan error, 1)
+	go func() { _, err := m.Submit("portal", pr); done <- err }()
+	deadline := time.Now().Add(2 * time.Second)
+	for m.uploadingCount() < 1 && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+	if _, err := m.Submit("portal", bytes.NewReader(bundleBytes(t))); !errors.Is(err, ErrNoSpace) {
+		t.Fatalf("err = %v, want ErrNoSpace with one upload in flight", err)
+	}
+	_ = pw.CloseWithError(errors.New("client went away"))
+	<-done
 }

@@ -12,7 +12,10 @@ import (
 	"github.com/juanfont/atalaia/internal/api"
 	"github.com/juanfont/atalaia/internal/audit"
 	"github.com/juanfont/atalaia/internal/detector"
+	"github.com/juanfont/atalaia/internal/history"
 	"github.com/juanfont/atalaia/internal/llm"
+	"github.com/juanfont/atalaia/internal/metrics"
+	"github.com/juanfont/atalaia/internal/sweeps"
 	"github.com/juanfont/atalaia/internal/tree"
 	"github.com/juanfont/atalaia/internal/types"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
@@ -32,6 +35,8 @@ type App struct {
 	tsnetServer   *tsnet.Server
 	audit         audit.Writer
 	reachability  *llm.ReachabilityWatcher
+	sweeps        *sweeps.Manager
+	stopSweeps    context.CancelFunc
 }
 
 func NewAtalaiaApp(config *types.Config) *App {
@@ -61,6 +66,19 @@ func (a *App) Shutdown(ctx context.Context) error {
 	}
 	if a.tsnetServer != nil {
 		track(a.tsnetServer.Close(), "tsnet close")
+	}
+	if a.sweeps != nil {
+		// Running sweeps stop and delete their repository data before
+		// the process exits, as far as the shutdown deadline allows;
+		// PrepareDir wipes anything left at the next start.
+		a.stopSweeps()
+		done := make(chan struct{})
+		go func() { a.sweeps.Wait(); close(done) }()
+		select {
+		case <-done:
+		case <-ctx.Done():
+			track(ctx.Err(), "sweeps did not stop before the shutdown deadline")
+		}
 	}
 	if a.reachability != nil {
 		a.reachability.Stop()
@@ -125,6 +143,40 @@ func (a *App) Serve() error {
 		log.Info().Str("dir", treeStore.Dir()).Int("max_files", a.config.Server.Tree.MaxFiles).Int("max_inflight", a.config.Server.Tree.MaxInflight).Msg("Tree scan mode enabled")
 	}
 
+	if s := a.config.Server.Sweeps; s.Enabled {
+		if err := sweeps.PrepareDir(s.Dir); err != nil {
+			return fmt.Errorf("init sweeps: %w", err)
+		}
+		runCfg := sweeps.Config{
+			MaxCommits:         s.MaxCommits,
+			MaxCommitDiffBytes: s.MaxCommitDiffBytes,
+			MaxFindings:        s.MaxFindings,
+			MaxPromptTokens:    s.MaxPromptTokens,
+			DetectTimeout:      s.DetectTimeout,
+		}
+		run := func(ctx context.Context, repo *history.Repo, p sweeps.Progress) ([]sweeps.Finding, sweeps.Stats, error) {
+			return sweeps.Run(ctx, repo, dets, adjudicator, runCfg, p)
+		}
+		reveal, model := a.config.Observability.Audit.RevealMatches, a.config.LLM.Model
+		a.sweeps = sweeps.NewManager(s, run, sweeps.ManagerOptions{
+			Ready: a.reachability.Ready,
+			OnFinish: func(v sweeps.JobView, _ time.Duration) {
+				metrics.ObserveSweep(string(v.Status), v.Stats.CommitsWalked, v.Stats.LLMTime)
+				if v.Status != sweeps.StatusDone {
+					return
+				}
+				if err := auditWriter.Write(sweeps.AuditEntry(v, reveal, model)); err != nil {
+					log.Error().Err(err).Str("sweep_id", v.ID).Msg("audit write failed")
+				}
+			},
+		})
+		metrics.RegisterSweepGauges(a.sweeps.Counts)
+		var sweepCtx context.Context
+		sweepCtx, a.stopSweeps = context.WithCancel(context.Background())
+		a.sweeps.Start(sweepCtx)
+		log.Info().Str("dir", s.Dir).Int64("max_bundle_bytes", s.MaxBundleBytes).Int("max_running", s.MaxRunning).Msg("History sweeps enabled")
+	}
+
 	mainRouter := mux.NewRouter()
 	if _, err := api.NewApp(context.Background(), api.Deps{
 		Config:       a.config,
@@ -134,6 +186,7 @@ func (a *App) Serve() error {
 		Reachability: a.reachability,
 		Audit:        auditWriter,
 		TreeStore:    treeStore,
+		Sweeps:       a.sweeps,
 		Version:      Version,
 		Router:       mainRouter,
 	}); err != nil {

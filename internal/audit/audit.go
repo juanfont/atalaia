@@ -30,6 +30,8 @@ type Verdict struct {
 	Verdict      string  `json:"verdict"`
 	Confidence   float64 `json:"confidence"`
 	Reason       string  `json:"reason"`
+	// Commit is set for history sweeps: the commit that introduced it.
+	Commit string `json:"commit,omitempty"`
 }
 
 // Discovery is the per-discovery shape inside an Entry. Match is empty
@@ -53,11 +55,14 @@ type Entry struct {
 	RequestID string `json:"request_id"`
 	// Client names the authenticated caller, never its token. Empty
 	// when /check takes no token.
-	Client       string    `json:"client,omitempty"`
-	RemoteAddr   string    `json:"remote_addr,omitempty"`
-	DiffBytes    int       `json:"diff_bytes"`
-	Files        int       `json:"files,omitempty"`
-	TreeBytes    int       `json:"tree_bytes,omitempty"`
+	Client     string `json:"client,omitempty"`
+	RemoteAddr string `json:"remote_addr,omitempty"`
+	DiffBytes  int    `json:"diff_bytes"`
+	Files      int    `json:"files,omitempty"`
+	TreeBytes  int    `json:"tree_bytes,omitempty"`
+	// BundleBytes and Commits are set for history sweeps.
+	BundleBytes  int64     `json:"bundle_bytes,omitempty"`
+	Commits      int       `json:"commits,omitempty"`
 	DetectorsRun []string  `json:"detectors_run"`
 	RawFindings  int       `json:"raw_findings"`
 	AfterDedup   int       `json:"after_dedup"`

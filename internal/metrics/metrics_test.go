@@ -2,6 +2,7 @@ package metrics
 
 import (
 	"testing"
+	"time"
 
 	"github.com/prometheus/client_golang/prometheus/testutil"
 )
@@ -44,4 +45,20 @@ func TestCheckDurationHistogramAccepts(t *testing.T) {
 	CheckDurationSeconds.WithLabelValues("total").Observe(1.250)
 	// Smoke only — histograms aren't trivially inspectable without a registry,
 	// the goal is to confirm no panic on the documented stage labels.
+}
+
+func TestObserveSweep(t *testing.T) {
+	before := testutil.ToFloat64(SweepsTotal.WithLabelValues("done"))
+	commits := testutil.ToFloat64(SweepCommitsTotal)
+	ObserveSweep("done", 12, 3*time.Second)
+	if got := testutil.ToFloat64(SweepsTotal.WithLabelValues("done")) - before; got != 1 {
+		t.Fatalf("sweeps done += %v, want 1", got)
+	}
+	if got := testutil.ToFloat64(SweepCommitsTotal) - commits; got != 12 {
+		t.Fatalf("commits += %v, want 12", got)
+	}
+	RegisterSweepGauges(func() (int, int) { return 2, 1 })
+	if testutil.ToFloat64(sweepsQueued) != 2 || testutil.ToFloat64(sweepsRunning) != 1 {
+		t.Fatal("gauges do not read the manager")
+	}
 }

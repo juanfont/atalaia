@@ -6,6 +6,8 @@ package metrics
 
 import (
 	"net/http"
+	"sync/atomic"
+	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promauto"
@@ -156,4 +158,54 @@ func MetricsMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		next.ServeHTTP(w, r)
 	})
+}
+
+var (
+	// SweepsTotal counts finished history sweeps by final status.
+	SweepsTotal = promauto.NewCounterVec(prometheus.CounterOpts{
+		Name: "atalaia_sweeps_total",
+		Help: "Finished history sweeps by status.",
+	}, []string{"status"})
+
+	// SweepCommitsTotal counts commits walked by history sweeps.
+	SweepCommitsTotal = promauto.NewCounter(prometheus.CounterOpts{
+		Name: "atalaia_sweep_commits_total",
+		Help: "Commits walked by history sweeps.",
+	})
+
+	// SweepLLMSecondsTotal is model time spent on history sweeps.
+	SweepLLMSecondsTotal = promauto.NewCounter(prometheus.CounterOpts{
+		Name: "atalaia_sweep_llm_seconds_total",
+		Help: "Model time spent on history sweeps.",
+	})
+
+	sweepCounts atomic.Value // func() (queued, running int)
+
+	sweepsQueued = promauto.NewGaugeFunc(prometheus.GaugeOpts{
+		Name: "atalaia_sweeps_queued",
+		Help: "History sweeps waiting to run.",
+	}, func() float64 { q, _ := readSweepCounts(); return float64(q) })
+
+	sweepsRunning = promauto.NewGaugeFunc(prometheus.GaugeOpts{
+		Name: "atalaia_sweeps_running",
+		Help: "History sweeps running.",
+	}, func() float64 { _, r := readSweepCounts(); return float64(r) })
+)
+
+func readSweepCounts() (int, int) {
+	if f, ok := sweepCounts.Load().(func() (int, int)); ok {
+		return f()
+	}
+	return 0, 0
+}
+
+// RegisterSweepGauges points the queued and running gauges at the
+// sweep manager.
+func RegisterSweepGauges(counts func() (queued, running int)) { sweepCounts.Store(counts) }
+
+// ObserveSweep records one finished sweep.
+func ObserveSweep(status string, commits int, llm time.Duration) {
+	SweepsTotal.WithLabelValues(status).Inc()
+	SweepCommitsTotal.Add(float64(commits))
+	SweepLLMSecondsTotal.Add(llm.Seconds())
 }

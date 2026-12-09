@@ -84,6 +84,8 @@ type ManagerOptions struct {
 	// OnFinish, when set, is called once per job that ran, with its
 	// final view.
 	OnFinish func(JobView, time.Duration)
+	// FreeBytes defaults to the package's FreeBytes.
+	FreeBytes func(dir string) (int64, error)
 }
 
 // Manager runs sweep jobs in the background. Jobs live in memory only;
@@ -96,10 +98,18 @@ type Manager struct {
 	mu   sync.Mutex
 	jobs map[string]*job
 	// queue holds queued jobs in submission order.
-	queue       []*job
-	running     int
+	queue   []*job
+	running int
+	// uploading counts uploads still streaming: they hold a queue slot
+	// and room on the volume before a single byte is written.
+	uploading   int
 	wake        chan struct{}
 	outageSince time.Time
+	// workers tracks running jobs, so shutdown can wait for each to
+	// delete its repository data.
+	workers sync.WaitGroup
+	// loop is done when the dispatcher has stopped.
+	loop sync.WaitGroup
 }
 
 func NewManager(cfg types.SweepsConfig, run RunFunc, opt ManagerOptions) *Manager {
@@ -109,12 +119,17 @@ func NewManager(cfg types.SweepsConfig, run RunFunc, opt ManagerOptions) *Manage
 	if opt.Ready == nil {
 		opt.Ready = func() bool { return true }
 	}
+	if opt.FreeBytes == nil {
+		opt.FreeBytes = FreeBytes
+	}
 	return &Manager{cfg: cfg, run: run, opt: opt, jobs: map[string]*job{}, wake: make(chan struct{}, 1)}
 }
 
 // Start runs the dispatcher and the reaper until ctx ends.
 func (m *Manager) Start(ctx context.Context) {
+	m.loop.Add(1)
 	go func() {
+		defer m.loop.Done()
 		tick := time.NewTicker(time.Minute)
 		defer tick.Stop()
 		for {
@@ -139,20 +154,20 @@ func (m *Manager) poke() {
 }
 
 // Submit stores the upload in a new job directory and queues the job.
+// The queue slot and the room on the volume are reserved before the body
+// is read, so concurrent uploads can't overrun either.
 func (m *Manager) Submit(client string, body io.Reader) (JobView, error) {
-	free, err := FreeBytes(m.cfg.Dir)
-	if err != nil {
+	if err := m.reserve(); err != nil {
 		return JobView{}, err
 	}
-	if free < 2*m.cfg.MaxBundleBytes+m.cfg.MinFreeBytes {
-		return JobView{}, ErrNoSpace
-	}
-	m.mu.Lock()
-	if len(m.queue) >= m.cfg.QueueMax {
-		m.mu.Unlock()
-		return JobView{}, ErrQueueFull
-	}
-	m.mu.Unlock()
+	reserved := true
+	defer func() {
+		if reserved {
+			m.mu.Lock()
+			m.uploading--
+			m.mu.Unlock()
+		}
+	}()
 
 	id, err := newID()
 	if err != nil {
@@ -170,17 +185,41 @@ func (m *Manager) Submit(client string, body io.Reader) (JobView, error) {
 
 	j := &job{id: id, client: client, dir: dir, bundleBytes: n, status: StatusQueued, created: m.opt.Now()}
 	m.mu.Lock()
-	if len(m.queue) >= m.cfg.QueueMax {
-		m.mu.Unlock()
-		_ = os.RemoveAll(dir)
-		return JobView{}, ErrQueueFull
-	}
+	m.uploading--
+	reserved = false
 	m.jobs[id] = j
 	m.queue = append(m.queue, j)
 	v := j.view()
 	m.mu.Unlock()
 	m.poke()
 	return v, nil
+}
+
+// reserve takes a queue slot and checks the volume has room for this
+// upload on top of every upload still streaming and every queued job's
+// future index, plus the configured floor.
+func (m *Manager) reserve() error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if len(m.queue)+m.uploading >= m.cfg.QueueMax {
+		return ErrQueueFull
+	}
+	free, err := m.opt.FreeBytes(m.cfg.Dir)
+	if err != nil {
+		return err
+	}
+	pending := int64(m.uploading + len(m.queue))
+	if free-pending*m.cfg.MaxBundleBytes < 2*m.cfg.MaxBundleBytes+m.cfg.MinFreeBytes {
+		return ErrNoSpace
+	}
+	m.uploading++
+	return nil
+}
+
+func (m *Manager) uploadingCount() int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.uploading
 }
 
 // store writes the bundle under the size cap and checks its header.
@@ -245,7 +284,7 @@ func (m *Manager) Delete(client, id string) bool {
 	case StatusQueued:
 		m.removeQueuedLocked(j)
 		delete(m.jobs, id)
-		go os.RemoveAll(j.dir)
+		_ = os.RemoveAll(j.dir)
 	case StatusRunning:
 		j.deleted = true
 		j.cancel()
@@ -275,11 +314,13 @@ func (m *Manager) dispatch(ctx context.Context) {
 		j.status = StatusRunning
 		j.started = m.opt.Now()
 		m.running++
+		m.workers.Add(1)
 		go m.work(jctx, j)
 	}
 }
 
 func (m *Manager) work(ctx context.Context, j *job) {
+	defer m.workers.Done()
 	start := time.Now()
 	results, stats, err := m.execute(ctx, j)
 	_ = os.RemoveAll(j.dir)
@@ -383,6 +424,20 @@ func (m *Manager) reap() {
 			}
 		}
 	}
+}
+
+// Wait returns once the context given to Start has ended, every running
+// job has stopped and deleted its data, and queued jobs' uploads are
+// deleted too.
+func (m *Manager) Wait() {
+	m.loop.Wait()
+	m.workers.Wait()
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, j := range m.queue {
+		_ = os.RemoveAll(j.dir)
+	}
+	m.queue = nil
 }
 
 func (m *Manager) cancelAll() {

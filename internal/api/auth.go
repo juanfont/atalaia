@@ -15,6 +15,7 @@ import (
 type client struct {
 	name         string
 	fingerprints bool
+	sweeps       bool
 }
 
 // openClient is every caller when no token is configured. It gets no
@@ -51,7 +52,7 @@ func credentials(s types.ServerConfig) []credential {
 		if c.Token == "" {
 			continue
 		}
-		out = append(out, credential{client{name: c.Name, fingerprints: c.Fingerprints}, sha256.Sum256([]byte(c.Token))})
+		out = append(out, credential{client{name: c.Name, fingerprints: c.Fingerprints, sweeps: c.Sweeps}, sha256.Sum256([]byte(c.Token))})
 	}
 	return out
 }

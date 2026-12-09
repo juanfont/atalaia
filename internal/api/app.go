@@ -8,6 +8,7 @@ import (
 	"github.com/juanfont/atalaia/internal/audit"
 	"github.com/juanfont/atalaia/internal/detector"
 	"github.com/juanfont/atalaia/internal/llm"
+	"github.com/juanfont/atalaia/internal/sweeps"
 	"github.com/juanfont/atalaia/internal/tree"
 	"github.com/juanfont/atalaia/internal/types"
 	"github.com/rs/zerolog"
@@ -52,8 +53,10 @@ type Deps struct {
 	Reachability Reachability
 	Audit        audit.Writer
 	TreeStore    *tree.Store
-	Version      string
-	Router       *mux.Router
+	// Sweeps runs /sweeps jobs; nil when sweeps are disabled.
+	Sweeps  *sweeps.Manager
+	Version string
+	Router  *mux.Router
 }
 
 type App struct {
@@ -66,6 +69,7 @@ type App struct {
 	audit        audit.Writer
 	treeStore    *tree.Store
 	treeSem      chan struct{} // bounds concurrent /scan/tree requests
+	sweeps       *sweeps.Manager
 	version      string
 	logger       zerolog.Logger
 }
@@ -100,6 +104,7 @@ func NewApp(_ context.Context, d Deps) (*App, error) {
 		audit:        auditWriter,
 		treeStore:    d.TreeStore,
 		treeSem:      treeSem,
+		sweeps:       d.Sweeps,
 		version:      d.Version,
 		logger:       log.Logger,
 	}
@@ -110,6 +115,11 @@ func NewApp(_ context.Context, d Deps) (*App, error) {
 	d.Router.HandleFunc("/check", bearerAuth(creds, app.Check)).Methods("POST")
 	if d.TreeStore != nil {
 		d.Router.HandleFunc("/scan/tree", bearerAuth(creds, app.ScanTree)).Methods("POST")
+	}
+	if d.Sweeps != nil {
+		d.Router.HandleFunc("/sweeps", bearerAuth(creds, requireSweeps(app.SubmitSweep))).Methods("POST")
+		d.Router.HandleFunc("/sweeps/{id}", bearerAuth(creds, requireSweeps(app.GetSweep))).Methods("GET")
+		d.Router.HandleFunc("/sweeps/{id}", bearerAuth(creds, requireSweeps(app.DeleteSweep))).Methods("DELETE")
 	}
 	d.Router.HandleFunc("/healthz", app.Healthz).Methods("GET")
 	d.Router.HandleFunc("/readyz", app.Readyz).Methods("GET")
