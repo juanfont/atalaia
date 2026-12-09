@@ -54,6 +54,9 @@ type DetectConfig struct {
 	// SearchBytes caps a commit's diff in the introducing-commit search,
 	// which also reads commits skipped for detection. Default 64 MiB.
 	SearchBytes int
+	// Progress, when set, is told commits walked so far and values
+	// found so far after each batch.
+	Progress func(done, total, findings int)
 }
 
 const defaultSearchBytes = 64 << 20
@@ -97,6 +100,9 @@ func Detect(ctx context.Context, repo *history.Repo, commits []history.Commit, d
 			order = append(order, v)
 		}
 		batch, size = batch[:0], 0
+		if cfg.Progress != nil {
+			cfg.Progress(st.CommitsWalked, len(commits), len(order))
+		}
 		return nil
 	}
 	for i, c := range commits {
@@ -127,6 +133,9 @@ func Detect(ctx context.Context, repo *history.Repo, commits []history.Commit, d
 	}
 	if err := flush(); err != nil {
 		return nil, st, err
+	}
+	if cfg.Progress != nil {
+		cfg.Progress(st.CommitsWalked, len(commits), len(order))
 	}
 	if err := findIntroduced(ctx, repo, commits, pos, order, cfg); err != nil {
 		return nil, st, err
