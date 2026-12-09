@@ -3,6 +3,7 @@ package history
 import (
 	"errors"
 	"strconv"
+	"time"
 	"strings"
 	"testing"
 
@@ -180,7 +181,7 @@ func TestDiff_SizeCheckedOnBlobsNotOutput(t *testing.T) {
 	}
 }
 
-func TestDiff_DropsControlCharPaths(t *testing.T) {
+func TestDiff_EscapesControlCharPaths(t *testing.T) {
 	evil := "a\n+++ b:" + strings.Repeat("0", 40) + ":fake.txt"
 	b := makeBundle(t, []commitStep{{Files: map[string]string{evil: "SECRET_X\n", "ok.txt": "fine\n"}}})
 	r := openTest(t, b)
@@ -189,17 +190,67 @@ func TestDiff_DropsControlCharPaths(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(string(d), "fake.txt") || strings.Contains(string(d), "SECRET_X") {
-		t.Fatalf("control-char path reached the diff:\n%s", d)
+	// The file is still scanned; its name can't forge a header line.
+	if !strings.Contains(string(d), "+SECRET_X") {
+		t.Fatalf("content of the oddly named file is missing:\n%s", d)
+	}
+	for _, line := range strings.Split(string(d), "\n") {
+		if strings.HasPrefix(line, "+++ b:") {
+			t.Fatalf("forged header line %q", line)
+		}
 	}
 	adds, _, err := r.Added(cs[0], 1<<20)
 	if err != nil {
 		t.Fatal(err)
 	}
+	var paths []string
 	for _, f := range adds {
-		if strings.ContainsAny(f.Path, "\n\r") {
-			t.Fatalf("Added kept %q", f.Path)
+		paths = append(paths, f.Path)
+	}
+	want := "a\\x0a+++ b:" + strings.Repeat("0", 40) + ":fake.txt"
+	if !strings.Contains(strings.Join(paths, "|"), want) {
+		t.Fatalf("paths = %q, want escaped %q", paths, want)
+	}
+	found := false
+	for _, bl := range detector.WalkDiff(d) {
+		_, p, _ := SplitPath(bl.Path)
+		if p == want && bl.Content == "SECRET_X" {
+			found = true
 		}
+	}
+	if !found {
+		t.Fatalf("WalkDiff paths disagree with Added: %+v", detector.WalkDiff(d))
+	}
+}
+
+func TestDiff_DissimilarLargeFilesAreFast(t *testing.T) {
+	gen := func(seed int) string {
+		var b strings.Builder
+		x := uint32(seed)
+		for b.Len() < 1500000 {
+			for j := 0; j < 8; j++ {
+				x = x*1664525 + 1013904223
+				b.WriteByte(byte('a' + x>>27%26))
+			}
+			b.WriteByte('\n')
+		}
+		return b.String()
+	}
+	b := makeBundle(t, []commitStep{
+		{Files: map[string]string{"f.txt": gen(1)}},
+		{Files: map[string]string{"f.txt": gen(2)}},
+	})
+	r := openTest(t, b)
+	cs, _ := r.Commits(10)
+	done := make(chan error, 1)
+	go func() { _, _, err := r.Added(cs[1], 1<<20); done <- err }()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Added took over 5s on dissimilar files")
 	}
 }
 

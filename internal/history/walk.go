@@ -9,8 +9,6 @@ import (
 	"time"
 
 	"github.com/go-git/go-git/v5/plumbing"
-	"github.com/go-git/go-git/v5/plumbing/filemode"
-	fdiff "github.com/go-git/go-git/v5/plumbing/format/diff"
 	"github.com/go-git/go-git/v5/plumbing/object"
 )
 
@@ -111,55 +109,13 @@ func (h *commitHeap) Pop() any {
 	return c
 }
 
-// errTooBig aborts encoding once a diff passes its byte cap.
-var errTooBig = errors.New("diff too large")
-
-type cappedBuffer struct {
-	bytes.Buffer
-	max int
-}
-
-func (b *cappedBuffer) Write(p []byte) (int, error) {
-	if b.max > 0 && b.Len()+len(p) > b.max {
-		return 0, errTooBig
-	}
-	return b.Buffer.Write(p)
-}
-
-// blobFactor bounds the blob bytes a commit may need read and diffed:
-// a commit whose changed blobs total more than blobFactor times the
-// diff cap is skipped before anything is diffed. Diffing first and
-// capping the output would read and diff arbitrarily large blobs.
+// blobFactor bounds the blob bytes a commit may need read: a commit
+// whose changed files total more than blobFactor times the diff cap is
+// skipped before any blob is read.
 const blobFactor = 4
 
-// Diff returns c's unified diff against its first parent (a root commit
-// against the empty tree), 3 context lines, binary files and paths with
-// control characters left out, and every path written as
-// "<full sha>/<path>". It returns skipped and no diff when the diff, or
-// the blobs it needs, pass maxBytes (blobs: blobFactor times maxBytes).
-func (r *Repo) Diff(c Commit, maxBytes int) (diff []byte, skipped bool, err error) {
-	return r.encode(c, maxBytes, c.Hash.String()+"/")
-}
-
-// PlainDiff is Diff with real paths, for the model's context.
-func (r *Repo) PlainDiff(c Commit, maxBytes int) (diff []byte, skipped bool, err error) {
-	return r.encode(c, maxBytes, "")
-}
-
-func (r *Repo) encode(c Commit, maxBytes int, prefix string) ([]byte, bool, error) {
-	patch, skipped, err := r.patch(c, maxBytes)
-	if err != nil || skipped {
-		return nil, skipped, err
-	}
-	buf := &cappedBuffer{max: maxBytes}
-	if err := fdiff.NewUnifiedEncoder(buf, 3).Encode(textPatch{patch, prefix}); err != nil {
-		if errors.Is(err, errTooBig) {
-			return nil, true, nil
-		}
-		return nil, false, err
-	}
-	return buf.Bytes(), false, nil
-}
+// contextLines of unchanged new-file text surround each added run.
+const contextLines = 3
 
 // Block is a run of added lines; StartLine is the new-file line of the
 // first.
@@ -168,56 +124,63 @@ type Block struct {
 	Content   string
 }
 
-// FileAdds is every added block of one file in one commit.
+// FileAdds is every added block of one file in one commit. Path has
+// control characters escaped as \xNN.
 type FileAdds struct {
 	Path   string
 	Blocks []Block
+	// lines is the whole new file, for context in Diff.
+	lines []string
+	// isNew is true when the file did not exist in the parent.
+	isNew bool
 }
 
-// Added returns c's added lines per file, read from go-git's structured
-// diff rather than from diff text, so no file content or file name can
-// pose as a header. Same filtering and size rules as Diff.
+// Added returns c's added lines per file against its first parent (a
+// root commit against the empty tree). A line is added when the new
+// file holds more copies of it than the old file: linear time whatever
+// the files look like, unlike a minimal diff, and enough to find what a
+// commit introduced. Binary files are left out. It returns skipped when
+// the changed blobs pass blobFactor times maxBytes, or the encoded diff
+// would pass maxBytes (maxBytes <= 0: no cap).
 func (r *Repo) Added(c Commit, maxBytes int) ([]FileAdds, bool, error) {
-	patch, skipped, err := r.patch(c, maxBytes)
+	files, skipped, err := r.added(c, maxBytes)
 	if err != nil || skipped {
 		return nil, skipped, err
 	}
-	var out []FileAdds
-	for _, fp := range patch.FilePatches() {
-		if fp.IsBinary() {
-			continue
-		}
-		_, to := fp.Files()
-		if to == nil {
-			continue
-		}
-		fa := FileAdds{Path: to.Path()}
-		line := 1
-		for _, ch := range fp.Chunks() {
-			content := ch.Content()
-			n := strings.Count(content, "\n")
-			if content != "" && !strings.HasSuffix(content, "\n") {
-				n++
-			}
-			switch ch.Type() {
-			case fdiff.Equal:
-				line += n
-			case fdiff.Add:
-				fa.Blocks = append(fa.Blocks, Block{StartLine: line, Content: strings.TrimSuffix(content, "\n")})
-				line += n
-			}
-		}
-		if len(fa.Blocks) > 0 {
-			out = append(out, fa)
-		}
+	if maxBytes > 0 && encodedSize(files, "") > maxBytes {
+		return nil, true, nil
 	}
-	return out, false, nil
+	return files, false, nil
 }
 
-// patch builds c's patch against its first parent after dropping
-// changes to paths with control characters and checking the size of
-// every blob it would have to read.
-func (r *Repo) patch(c Commit, maxBytes int) (fdiff.Patch, bool, error) {
+// Diff renders Added as unified diff text with every path written as
+// "<full sha>/<path>", for the detectors. Hunks carry only added lines
+// and new-file context; removed lines are not shown.
+func (r *Repo) Diff(c Commit, maxBytes int) (diff []byte, skipped bool, err error) {
+	return r.render(c, maxBytes, c.Hash.String()+"/")
+}
+
+// PlainDiff is Diff with real paths, for the model's context.
+func (r *Repo) PlainDiff(c Commit, maxBytes int) (diff []byte, skipped bool, err error) {
+	return r.render(c, maxBytes, "")
+}
+
+func (r *Repo) render(c Commit, maxBytes int, prefix string) ([]byte, bool, error) {
+	files, skipped, err := r.added(c, maxBytes)
+	if err != nil || skipped {
+		return nil, skipped, err
+	}
+	if maxBytes > 0 && encodedSize(files, prefix) > maxBytes {
+		return nil, true, nil
+	}
+	var b bytes.Buffer
+	for _, f := range files {
+		writeFile(&b, f, prefix)
+	}
+	return b.Bytes(), false, nil
+}
+
+func (r *Repo) added(c Commit, maxBytes int) ([]FileAdds, bool, error) {
 	obj, err := r.commit(c.Hash)
 	if err != nil {
 		return nil, false, err
@@ -240,86 +203,223 @@ func (r *Repo) patch(c Commit, maxBytes int) (fdiff.Patch, bool, error) {
 	if err != nil {
 		return nil, false, fmt.Errorf("%w: %v", ErrUndiffable, err)
 	}
-	kept := changes[:0]
-	var blobBytes int64
+	type pair struct {
+		path     string
+		from, to plumbing.Hash
+	}
+	var pairs []pair
+	var total int64
 	for _, ch := range changes {
-		if hasControl(ch.From.Name) || hasControl(ch.To.Name) {
+		if ch.To.Name == "" || !ch.To.TreeEntry.Mode.IsFile() {
 			continue
 		}
-		for _, e := range []object.ChangeEntry{ch.From, ch.To} {
-			if e.Name == "" || !e.TreeEntry.Mode.IsFile() {
+		p := pair{path: ch.To.Name, to: ch.To.TreeEntry.Hash}
+		if ch.From.Name != "" && ch.From.TreeEntry.Mode.IsFile() {
+			p.from = ch.From.TreeEntry.Hash
+		}
+		for _, h := range []plumbing.Hash{p.from, p.to} {
+			if h.IsZero() {
 				continue
 			}
-			o, err := r.Storer.EncodedObject(plumbing.BlobObject, e.TreeEntry.Hash)
+			o, err := r.Storer.EncodedObject(plumbing.BlobObject, h)
 			if err != nil {
 				return nil, false, err
 			}
-			blobBytes += o.Size()
+			total += o.Size()
 		}
-		kept = append(kept, ch)
+		pairs = append(pairs, p)
 	}
-	if maxBytes > 0 && blobBytes > int64(blobFactor)*int64(maxBytes) {
+	if maxBytes > 0 && total > int64(blobFactor)*int64(maxBytes) {
 		return nil, true, nil
 	}
-	patch, err := kept.Patch()
-	if err != nil {
-		return nil, false, fmt.Errorf("%w: %v", ErrUndiffable, err)
+	var out []FileAdds
+	for _, p := range pairs {
+		newText, err := r.blob(p.to)
+		if err != nil {
+			return nil, false, err
+		}
+		if isBinary(newText) {
+			continue
+		}
+		var oldText string
+		if !p.from.IsZero() {
+			if oldText, err = r.blob(p.from); err != nil {
+				return nil, false, err
+			}
+			if isBinary(oldText) {
+				oldText = ""
+			}
+		}
+		fa := addedLines(oldText, newText)
+		if len(fa.Blocks) == 0 {
+			continue
+		}
+		fa.Path = escapePath(p.path)
+		fa.isNew = p.from.IsZero()
+		out = append(out, fa)
 	}
-	return patch, false, nil
+	return out, false, nil
+}
+
+func (r *Repo) blob(h plumbing.Hash) (string, error) {
+	b, err := object.GetBlob(r.Storer, h)
+	if err != nil {
+		return "", err
+	}
+	rd, err := b.Reader()
+	if err != nil {
+		return "", err
+	}
+	defer rd.Close()
+	var buf bytes.Buffer
+	if _, err := buf.ReadFrom(rd); err != nil {
+		return "", err
+	}
+	return buf.String(), nil
+}
+
+// isBinary uses git's rule: a NUL in the first 8000 bytes.
+func isBinary(s string) bool {
+	if len(s) > 8000 {
+		s = s[:8000]
+	}
+	return strings.IndexByte(s, 0) >= 0
+}
+
+func splitLines(s string) []string {
+	if s == "" {
+		return nil
+	}
+	return strings.Split(strings.TrimSuffix(s, "\n"), "\n")
+}
+
+// addedLines marks a new-file line added when the old file has no
+// unmatched copy of it left.
+func addedLines(oldText, newText string) FileAdds {
+	have := map[string]int{}
+	for _, l := range splitLines(oldText) {
+		have[l]++
+	}
+	lines := splitLines(newText)
+	fa := FileAdds{lines: lines}
+	var run []string
+	start := 0
+	flush := func() {
+		if len(run) > 0 {
+			fa.Blocks = append(fa.Blocks, Block{StartLine: start, Content: strings.Join(run, "\n")})
+			run = nil
+		}
+	}
+	for i, l := range lines {
+		if have[l] > 0 {
+			have[l]--
+			flush()
+			continue
+		}
+		if len(run) == 0 {
+			start = i + 1
+		}
+		run = append(run, l)
+	}
+	flush()
+	return fa
+}
+
+// escapePath writes control characters as \xNN so a file name can never
+// break a diff line or forge a header.
+func escapePath(p string) string {
+	if !hasControl(p) {
+		return p
+	}
+	var b strings.Builder
+	for i := 0; i < len(p); i++ {
+		c := p[i]
+		if c < 0x20 || c == 0x7f {
+			fmt.Fprintf(&b, "\\x%02x", c)
+			continue
+		}
+		b.WriteByte(c)
+	}
+	return b.String()
 }
 
 func hasControl(s string) bool {
-	for _, c := range s {
-		if c < 0x20 || c == 0x7f {
+	for i := 0; i < len(s); i++ {
+		if s[i] < 0x20 || s[i] == 0x7f {
 			return true
 		}
 	}
 	return false
 }
 
-// textPatch drops binary file patches and prefixes paths.
-type textPatch struct {
-	p      fdiff.Patch
-	prefix string
-}
+// hunk is a range of new-file lines, 1-based inclusive.
+type hunk struct{ from, to int }
 
-func (t textPatch) Message() string { return "" }
-func (t textPatch) FilePatches() []fdiff.FilePatch {
-	var out []fdiff.FilePatch
-	for _, fp := range t.p.FilePatches() {
-		if fp.IsBinary() {
+func hunks(f FileAdds) []hunk {
+	var hs []hunk
+	for _, bl := range f.Blocks {
+		n := strings.Count(bl.Content, "\n") + 1
+		h := hunk{max(1, bl.StartLine-contextLines), min(len(f.lines), bl.StartLine+n-1+contextLines)}
+		if len(hs) > 0 && h.from <= hs[len(hs)-1].to+1 {
+			hs[len(hs)-1].to = h.to
 			continue
 		}
-		out = append(out, prefixedFilePatch{fp, t.prefix})
+		hs = append(hs, h)
 	}
-	return out
+	return hs
 }
 
-type prefixedFilePatch struct {
-	fdiff.FilePatch
-	prefix string
-}
-
-func (p prefixedFilePatch) Files() (from, to fdiff.File) {
-	f, t := p.FilePatch.Files()
-	return wrapFile(f, p.prefix), wrapFile(t, p.prefix)
-}
-
-func wrapFile(f fdiff.File, prefix string) fdiff.File {
-	if f == nil {
-		return nil
+func writeFile(b *bytes.Buffer, f FileAdds, prefix string) {
+	path := prefix + f.Path
+	fmt.Fprintf(b, "diff --git a/%s b/%s\n", path, path)
+	if f.isNew {
+		b.WriteString("--- /dev/null\n")
+	} else {
+		fmt.Fprintf(b, "--- a/%s\n", path)
 	}
-	return prefixedFile{f, prefix}
+	fmt.Fprintf(b, "+++ b/%s\n", path)
+	added := map[int]bool{}
+	for _, bl := range f.Blocks {
+		n := strings.Count(bl.Content, "\n") + 1
+		for i := 0; i < n; i++ {
+			added[bl.StartLine+i] = true
+		}
+	}
+	for _, h := range hunks(f) {
+		ctx := 0
+		for ln := h.from; ln <= h.to; ln++ {
+			if !added[ln] {
+				ctx++
+			}
+		}
+		fmt.Fprintf(b, "@@ -%d,%d +%d,%d @@\n", h.from, ctx, h.from, h.to-h.from+1)
+		for ln := h.from; ln <= h.to; ln++ {
+			if added[ln] {
+				b.WriteByte('+')
+			} else {
+				b.WriteByte(' ')
+			}
+			b.WriteString(f.lines[ln-1])
+			b.WriteByte('\n')
+		}
+	}
 }
 
-type prefixedFile struct {
-	f      fdiff.File
-	prefix string
+// encodedSize is len(rendered diff) without building it.
+func encodedSize(files []FileAdds, prefix string) int {
+	n := 0
+	for _, f := range files {
+		p := len(prefix) + len(f.Path)
+		n += 2*p + 20 + p + 6 + p + 6
+		for _, h := range hunks(f) {
+			n += 40
+			for ln := h.from; ln <= h.to; ln++ {
+				n += len(f.lines[ln-1]) + 2
+			}
+		}
+	}
+	return n
 }
-
-func (p prefixedFile) Hash() plumbing.Hash     { return p.f.Hash() }
-func (p prefixedFile) Mode() filemode.FileMode { return p.f.Mode() }
-func (p prefixedFile) Path() string            { return p.prefix + p.f.Path() }
 
 // SplitPath undoes Diff's path prefix.
 func SplitPath(p string) (commit, path string, ok bool) {
