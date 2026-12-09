@@ -44,9 +44,9 @@ jobs:
         run: go test -count=1 -timeout 120s ./...
 
   integration:
-    # Exercise the trufflehog subprocess adapter against a pinned
-    # binary so the integration tests that t.Skip locally actually
-    # run somewhere.
+    # Exercise the trufflehog and kingfisher subprocess adapters against
+    # pinned binaries so the integration tests that t.Skip locally
+    # actually run somewhere.
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -61,6 +61,11 @@ jobs:
         run: |
           sudo make install-trufflehog
           trufflehog --version
+
+      - name: Install kingfisher (pinned)
+        run: |
+          sudo make install-kingfisher
+          kingfisher --version
 
       - name: go test detector + integration
         run: go test -count=1 -timeout 180s ./internal/detector ./internal/api

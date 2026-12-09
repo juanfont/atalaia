@@ -7,7 +7,7 @@ import (
 	"os"
 )
 
-func verifyTmpfs(_ string) error {
+func VerifyTmpfs(_ string) error {
 	return errors.New("not on tmpfs: tree scan mode requires Linux tmpfs")
 }
 

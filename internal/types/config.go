@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/juanfont/atalaia/internal/tree"
 	"github.com/rs/zerolog"
 	"github.com/rs/zerolog/log"
 	"github.com/spf13/viper"
@@ -59,6 +60,9 @@ type TreeConfig struct {
 	Dir         string
 	MaxFiles    int
 	MaxInflight int
+	// DetectTimeout bounds each detector's scan of one tree request. It
+	// replaces detectors.parallel_timeout, which is sized for diffs.
+	DetectTimeout time.Duration
 }
 
 // ClientConfig is one caller of /check. Fingerprints lets it read the
@@ -146,17 +150,35 @@ type TrufflehogConfig struct {
 	// --include-detectors / --exclude-detectors flags.
 	IncludeDetectors []string
 	ExcludeDetectors []string
+	// ExcludePaths is a file of newline-separated path regexes, passed
+	// as --exclude-paths to /scan/tree's filesystem scan only. trufflehog
+	// stdin (/check) rejects the flag, so it must not go in ExtraArgs.
+	ExcludePaths string
 	// ExtraArgs is an escape hatch for any flag we don't model.
 	// Appended after the modeled flags, before the trailing source argument.
+	// It reaches both stdin (/check) and filesystem (/scan/tree) scans.
 	ExtraArgs []string
 }
 
 type KingfisherConfig struct {
 	Binary string
-	// Rules is a path to a kingfisher rules file.
+	// Rules is a path to extra kingfisher rules (--rules-path).
 	Rules string
 	// Confidence sets the minimum confidence ("low" | "medium" | "high").
 	Confidence string
+	// Validate lets kingfisher check findings against live provider
+	// APIs. Default false (--no-validate): no outbound calls.
+	Validate bool
+	// TmpDir becomes kingfisher's TMPDIR. kingfisher copies stdin to a
+	// temporary file before scanning, so this must be tmpfs or every
+	// diff lands on disk. Default /dev/shm.
+	TmpDir string
+	// RuleCacheDir holds kingfisher's compiled rules (--rule-cache-dir).
+	// Empty uses kingfisher's default, $HOME/.cache/kingfisher. Every
+	// directory in its path must be owned by the service user and not
+	// writable by group or others, or kingfisher ignores it and spends
+	// about 10s recompiling on every scan.
+	RuleCacheDir string
 	// ExtraArgs is an escape hatch for any flag we don't model.
 	ExtraArgs []string
 }
@@ -363,6 +385,7 @@ func setDefaults() {
 	viper.SetDefault("server.tree.dir", "")
 	viper.SetDefault("server.tree.max_files", 2000)
 	viper.SetDefault("server.tree.max_inflight", 1)
+	viper.SetDefault("server.tree.detect_timeout", 60*time.Second)
 
 	// detectors
 	viper.SetDefault("detectors.enabled", []string{"gitleaks", "trufflehog"})
@@ -371,6 +394,7 @@ func setDefaults() {
 	viper.SetDefault("detectors.trufflehog.binary", "trufflehog")
 	viper.SetDefault("detectors.trufflehog.verify", false)
 	viper.SetDefault("detectors.kingfisher.binary", "kingfisher")
+	viper.SetDefault("detectors.kingfisher.tmp_dir", "/dev/shm")
 
 	// llm
 	viper.SetDefault("llm.max_inflight", 1)
@@ -458,9 +482,10 @@ func readServerConfig() ServerConfig {
 		MaxBodyBytes: viper.GetInt64("server.max_body_bytes"),
 		AuthToken:    viper.GetString("server.auth_token"),
 		Tree: TreeConfig{
-			Dir:         strings.TrimSpace(viper.GetString("server.tree.dir")),
-			MaxFiles:    viper.GetInt("server.tree.max_files"),
-			MaxInflight: viper.GetInt("server.tree.max_inflight"),
+			Dir:           strings.TrimSpace(viper.GetString("server.tree.dir")),
+			MaxFiles:      viper.GetInt("server.tree.max_files"),
+			MaxInflight:   viper.GetInt("server.tree.max_inflight"),
+			DetectTimeout: viper.GetDuration("server.tree.detect_timeout"),
 		},
 	}
 }
@@ -507,13 +532,17 @@ func readDetectorsConfig() DetectorsConfig {
 			Config:           viper.GetString("detectors.trufflehog.config"),
 			IncludeDetectors: viper.GetStringSlice("detectors.trufflehog.include_detectors"),
 			ExcludeDetectors: viper.GetStringSlice("detectors.trufflehog.exclude_detectors"),
+			ExcludePaths:     viper.GetString("detectors.trufflehog.exclude_paths"),
 			ExtraArgs:        viper.GetStringSlice("detectors.trufflehog.extra_args"),
 		},
 		Kingfisher: KingfisherConfig{
-			Binary:     viper.GetString("detectors.kingfisher.binary"),
-			Rules:      viper.GetString("detectors.kingfisher.rules"),
-			Confidence: viper.GetString("detectors.kingfisher.confidence"),
-			ExtraArgs:  viper.GetStringSlice("detectors.kingfisher.extra_args"),
+			Binary:       viper.GetString("detectors.kingfisher.binary"),
+			Rules:        viper.GetString("detectors.kingfisher.rules"),
+			Confidence:   viper.GetString("detectors.kingfisher.confidence"),
+			Validate:     viper.GetBool("detectors.kingfisher.validate"),
+			TmpDir:       strings.TrimSpace(viper.GetString("detectors.kingfisher.tmp_dir")),
+			RuleCacheDir: strings.TrimSpace(viper.GetString("detectors.kingfisher.rule_cache_dir")),
+			ExtraArgs:    viper.GetStringSlice("detectors.kingfisher.extra_args"),
 		},
 	}
 }
@@ -642,6 +671,9 @@ func validateConfig(cfg *Config) error {
 		if cfg.Server.Tree.MaxInflight < 1 {
 			errs = append(errs, "server.tree.max_inflight must be >= 1")
 		}
+		if cfg.Server.Tree.DetectTimeout <= 0 {
+			errs = append(errs, "server.tree.detect_timeout must be > 0")
+		}
 	}
 	if cfg.LLM.Endpoint == "" {
 		errs = append(errs, "llm.endpoint is required")
@@ -694,9 +726,19 @@ func validateConfig(cfg *Config) error {
 			if err := checkBinary(cfg.Detectors.Trufflehog.Binary); err != nil {
 				errs = append(errs, fmt.Sprintf("detectors.trufflehog.binary: %v", err))
 			}
+			if p := cfg.Detectors.Trufflehog.ExcludePaths; p != "" {
+				if _, err := os.Stat(p); err != nil {
+					errs = append(errs, fmt.Sprintf("detectors.trufflehog.exclude_paths: %v", err))
+				}
+			}
 		case "kingfisher":
 			if err := checkBinary(cfg.Detectors.Kingfisher.Binary); err != nil {
 				errs = append(errs, fmt.Sprintf("detectors.kingfisher.binary: %v", err))
+			}
+			if d := cfg.Detectors.Kingfisher.TmpDir; d == "" {
+				errs = append(errs, "detectors.kingfisher.tmp_dir is required: kingfisher copies stdin to a temporary file")
+			} else if err := tree.VerifyTmpfs(d); err != nil {
+				errs = append(errs, fmt.Sprintf("detectors.kingfisher.tmp_dir: %v", err))
 			}
 		default:
 			errs = append(errs, fmt.Sprintf("detectors.enabled: unknown detector %q", name))

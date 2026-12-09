@@ -44,7 +44,7 @@ func Open(dir string) (*Store, error) {
 	if err != nil {
 		return nil, fmt.Errorf("tree store: resolve %q: %w", dir, err)
 	}
-	if err := verifyTmpfs(resolved); err != nil {
+	if err := VerifyTmpfs(resolved); err != nil {
 		return nil, fmt.Errorf("tree store: %q: %w", dir, err)
 	}
 	if err := cleanDir(resolved); err != nil {

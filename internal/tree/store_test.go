@@ -65,7 +65,7 @@ func TestOpen_RefusesNonTmpfs(t *testing.T) {
 	}
 	dir := t.TempDir()
 	// Skip only if the test runner's /tmp happens to be mounted on tmpfs.
-	if verifyTmpfs(dir) == nil {
+	if VerifyTmpfs(dir) == nil {
 		t.Skip("t.TempDir() is on tmpfs in this environment")
 	}
 	if _, err := Open(dir); err == nil {
@@ -79,7 +79,7 @@ func TestOpen_CleansLeftoversAtStartup(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Skip("tmpfs check is Linux-specific")
 	}
-	if verifyTmpfs("/dev/shm") != nil {
+	if VerifyTmpfs("/dev/shm") != nil {
 		t.Skip("/dev/shm is not tmpfs in this environment")
 	}
 	base, err := os.MkdirTemp("/dev/shm", "atalaia-tree-test-*")

@@ -14,7 +14,7 @@
 # https://github.com/trufflesecurity/trufflehog.
 
 ARG TRUFFLEHOG_VERSION=3.90.1
-ARG KINGFISHER_VERSION=1.27.0
+ARG KINGFISHER_VERSION=2.22.0
 
 # ---- detector downloader (multi-arch via TARGETARCH) ----
 FROM alpine:3.20 AS detectors

@@ -83,6 +83,11 @@ func (a *App) Serve() error {
 	if err != nil {
 		return err
 	}
+	for _, d := range dets {
+		if k, ok := d.(*detector.Kingfisher); ok {
+			go warmKingfisher(k, a.config.Detectors.ParallelTimeout)
+		}
+	}
 
 	llmClient := llm.NewClient(a.config.LLM.Endpoint, a.config.LLM.Model, a.config.LLM.RequestTimeout)
 	adjudicator, err := llm.NewAdjudicator(a.config.LLM, llmClient)
@@ -240,4 +245,23 @@ func mainListenerAddr(l net.Listener) string {
 		return ""
 	}
 	return l.Addr().String()
+}
+
+// warmKingfisher compiles kingfisher's rules into its cache in the
+// background, so the first scan after a start does not spend about 10s
+// compiling and run out of detectors.parallel_timeout.
+func warmKingfisher(k *detector.Kingfisher, scanTimeout time.Duration) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+	res, err := k.Warm(ctx)
+	if err != nil {
+		log.Error().Err(err).Dur("took", res.Took).Msg("kingfisher warm-up failed")
+		return
+	}
+	if !res.CacheUsable {
+		log.Warn().Dur("took", res.Took).Dur("detector_timeout", scanTimeout).
+			Msg("kingfisher refused its rule cache directory (it must be owned by this user, and no directory in its path writable by group or others); every scan recompiles its rules, about 10s, and may time out. Set detectors.kingfisher.rule_cache_dir")
+		return
+	}
+	log.Info().Dur("took", res.Took).Msg("kingfisher rule cache warm")
 }

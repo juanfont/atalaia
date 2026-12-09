@@ -46,25 +46,7 @@ func (t *Trufflehog) Scan(ctx context.Context, diff []byte) ([]Finding, error) {
 		bin = "trufflehog"
 	}
 
-	// --no-update suppresses trufflehog's self-update check, which
-	// fails (and exits 1) whenever the binary isn't writable — CI
-	// runners, containers, and any non-root install path.
-	args := []string{"stdin", "--json", "--no-update"}
-	if !t.cfg.Verify {
-		args = append(args, "--no-verification")
-	}
-	if t.cfg.Config != "" {
-		args = append(args, "--config", t.cfg.Config)
-	}
-	for _, d := range t.cfg.IncludeDetectors {
-		args = append(args, "--include-detectors", d)
-	}
-	for _, d := range t.cfg.ExcludeDetectors {
-		args = append(args, "--exclude-detectors", d)
-	}
-	args = append(args, t.cfg.ExtraArgs...)
-
-	cmd := exec.CommandContext(ctx, bin, args...)
+	cmd := exec.CommandContext(ctx, bin, t.stdinArgs()...)
 	cmd.Stdin = bytes.NewReader(diff)
 
 	stdout, err := cmd.StdoutPipe()
@@ -106,23 +88,7 @@ func (t *Trufflehog) ScanTree(ctx context.Context, in TreeInput) ([]Finding, err
 		bin = "trufflehog"
 	}
 
-	args := []string{"filesystem", "--json", "--no-update"}
-	if !t.cfg.Verify {
-		args = append(args, "--no-verification")
-	}
-	if t.cfg.Config != "" {
-		args = append(args, "--config", t.cfg.Config)
-	}
-	for _, d := range t.cfg.IncludeDetectors {
-		args = append(args, "--include-detectors", d)
-	}
-	for _, d := range t.cfg.ExcludeDetectors {
-		args = append(args, "--exclude-detectors", d)
-	}
-	args = append(args, t.cfg.ExtraArgs...)
-	args = append(args, in.Dir)
-
-	cmd := exec.CommandContext(ctx, bin, args...)
+	cmd := exec.CommandContext(ctx, bin, t.treeArgs(in.Dir)...)
 
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
@@ -230,4 +196,39 @@ func parseTrufflehogStream(r io.Reader, diff []byte) []Finding {
 		})
 	}
 	return out
+}
+
+// stdinArgs is the command line for /check: the diff arrives on stdin.
+func (t *Trufflehog) stdinArgs() []string {
+	return t.commonArgs("stdin")
+}
+
+// treeArgs is the command line for /scan/tree. --exclude-paths exists
+// only here: trufflehog stdin rejects it, and stdin input has no paths.
+func (t *Trufflehog) treeArgs(dir string) []string {
+	args := t.commonArgs("filesystem")
+	if t.cfg.ExcludePaths != "" {
+		args = append(args, "--exclude-paths", t.cfg.ExcludePaths)
+	}
+	return append(args, dir)
+}
+
+func (t *Trufflehog) commonArgs(source string) []string {
+	// --no-update suppresses trufflehog's self-update check, which
+	// fails (and exits 1) whenever the binary isn't writable: CI
+	// runners, containers, and any non-root install path.
+	args := []string{source, "--json", "--no-update"}
+	if !t.cfg.Verify {
+		args = append(args, "--no-verification")
+	}
+	if t.cfg.Config != "" {
+		args = append(args, "--config", t.cfg.Config)
+	}
+	for _, d := range t.cfg.IncludeDetectors {
+		args = append(args, "--include-detectors", d)
+	}
+	for _, d := range t.cfg.ExcludeDetectors {
+		args = append(args, "--exclude-detectors", d)
+	}
+	return append(args, t.cfg.ExtraArgs...)
 }

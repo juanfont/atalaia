@@ -503,6 +503,8 @@ Limits and validation:
 - Total body size is capped by `server.max_body_bytes` (413 past the cap).
 - Part count is capped by `server.tree.max_files` (default 2,000; 413 past the cap, split the request).
 - Concurrent tree requests are bounded by `server.tree.max_inflight` (default 1), and tree adjudication waits behind `/check` in the LLM queue so pushes keep their latency.
+- Each detector gets `server.tree.detect_timeout` (default 60s) per tree, not the diff-sized `detectors.parallel_timeout`.
+- trufflehog skips paths matching `detectors.trufflehog.exclude_paths`, a file of newline-separated regexes. The regexes see the absolute path under the request directory, so anchor on `/`, not `^`: `(^|/)fixtures/`.
 - The whole request is rejected with 400 if any path is empty, absolute, contains `.` or `..`, has an empty segment or trailing `/`, contains a NUL or control character, is not valid UTF-8, is not clean, duplicates another path, or collides with a parent directory.
 - `X-Request-ID` is accepted and echoed the same way as `/check`.
 

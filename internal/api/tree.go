@@ -70,7 +70,7 @@ func (a *App) ScanTree(w http.ResponseWriter, r *http.Request) {
 	raw, errs := detector.RunTree(r.Context(), detector.TreeInput{
 		Dir:   reqDir.Root(),
 		Files: files,
-	}, a.detectors, a.detectSem, a.config.Detectors.ParallelTimeout)
+	}, a.detectors, a.detectSem, a.config.Server.Tree.DetectTimeout)
 	metrics.TreeDurationSeconds.WithLabelValues("detect").Observe(time.Since(detectStart).Seconds())
 
 	// Release tmpfs bytes as soon as subprocess detectors finish; adjudication

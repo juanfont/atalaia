@@ -10,7 +10,8 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-func verifyTmpfs(dir string) error {
+// VerifyTmpfs returns an error unless dir is on tmpfs.
+func VerifyTmpfs(dir string) error {
 	var st unix.Statfs_t
 	if err := unix.Statfs(dir, &st); err != nil {
 		return fmt.Errorf("statfs: %w", err)

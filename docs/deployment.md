@@ -8,7 +8,7 @@ For the HTTP contract (request shapes, response anatomy, error codes), see [api.
 
 Three moving parts:
 
-1. **An LLM serving an OpenAI-compatible API.** Default: [vLLM](https://docs.vllm.ai) on a 10 GB-VRAM GPU. Anything that speaks `/v1/chat/completions` works (Ollama, llama.cpp's `llama-server`, mistral.rs, TGI, SGLang).
+1. **An LLM serving an OpenAI-compatible API.** Default: [vLLM](https://docs.vllm.ai). Evaluated setups: Gemma 4 E4B on a 10 to 20 GB GPU, or [Qwen4-35B-A3B on a 40 GiB GPU](#qwen4-35b-a3b-on-a-40-gib-gpu). Anything that speaks `/v1/chat/completions` works (Ollama, llama.cpp's `llama-server`, mistral.rs, TGI, SGLang).
 2. **Atalaia itself.** One Go binary, sibling process to the LLM. Holds nothing on disk between requests.
 3. **A caller.** Event-driven watcher (webhook → fetch diff → POST), pre-commit hook, or CI gate.
 
@@ -53,6 +53,56 @@ Generate the fingerprint key once, for example with `openssl rand -base64 48`. I
 
 vLLM is a sibling `vllm.service`.
 
+### Tree scan mode (`/scan/tree`)
+
+Off by default. Turning it on puts whole files holding secrets into
+memory-backed scratch space, so the unit must keep that space off disk:
+
+```ini
+# additions to [Service] in atalaia.service
+TemporaryFileSystem=/run/atalaia-tree:mode=0700,size=64M
+MemorySwapMax=0     # tmpfs pages must never reach swap
+LimitCORE=0         # no core dump of a process holding secrets
+```
+
+```yaml
+server:
+  tree:
+    dir: /run/atalaia-tree
+```
+
+- **All three settings are required.** Atalaia checks that `server.tree.dir` is tmpfs and refuses to start otherwise. It cannot check swap or core dumps itself. Without `MemorySwapMax=0`, tmpfs pages can be swapped to disk under memory pressure. Without `LimitCORE=0`, a crash can write the process memory, files included, to disk. Disabling swap host-wide also works.
+- **Size the tmpfs for `max_inflight × max_body_bytes`.** Each request writes its files there and deletes them as soon as the detectors finish. 64M covers the default 10 MiB body several times over.
+- **The process holds each request twice in RAM**: the tmpfs copy for the subprocess detectors and an in-memory copy for gitleaks and adjudication. Budget `MemoryMax` accordingly.
+- **Path allowlist for trufflehog:** `detectors.trufflehog.exclude_paths: /etc/atalaia/trufflehog-exclude.txt`, newline-separated regexes. Do not put `--exclude-paths` in `extra_args`: those reach `/check`'s `trufflehog stdin` too, which rejects the flag and fails every scan.
+- **`server.tree.detect_timeout` (default 60s)** bounds each detector per tree. A 2,000-file, 10 MiB tree took gitleaks 7.6s with the aggressive rules on 16 idle cores, and trufflehog 2.3s. The 10s `detectors.parallel_timeout` sized for diffs would cut it close on a busy host.
+- **`server.write_timeout` covers the whole request**, LLM included. A tree with many findings runs one model batch at a time, behind every `/check`. Raise `write_timeout` if trees routinely come back as broken connections.
+
+### Kingfisher
+
+Optional third detector (`detectors.enabled: [..., kingfisher]`), written
+against kingfisher 2.22.0. Three things to get right:
+
+- **`tmp_dir` must be tmpfs.** kingfisher copies stdin to a temporary file
+  before scanning it, so every diff would land on disk. Atalaia sets its
+  `TMPDIR` to `detectors.kingfisher.tmp_dir` (default `/dev/shm`) and
+  refuses to start unless that is tmpfs. The same swap caveat as tree mode
+  applies: `MemorySwapMax=0`.
+- **Give it a usable rule cache.** Compiling kingfisher's ~600 rules takes
+  about 10s, longer than `detectors.parallel_timeout`. With a cache a scan
+  takes well under a second. kingfisher only uses a cache directory owned
+  by the service user with no directory in its path writable by group or
+  others, and it is ignored silently otherwise. The default is
+  `$HOME/.cache/kingfisher`, so the service user's home must be writable
+  (`ReadWritePaths=`) and owner-only, or set
+  `detectors.kingfisher.rule_cache_dir` to such a directory, for example
+  `/var/lib/atalaia/kingfisher-cache` (mode 0700). Atalaia warms the cache
+  at startup and logs `kingfisher rule cache warm`, or a warning when
+  kingfisher refused the directory.
+- **It stays offline by default.** Atalaia always passes
+  `--no-update-check` and passes `--no-validate` unless
+  `detectors.kingfisher.validate: true`.
+
 ### 2. Container
 
 `docker pull ghcr.io/juanfont/atalaia:latest`. Bundles pinned `trufflehog` and `kingfisher`, runs as uid 65532, prompts at `/etc/atalaia/prompts/`.
@@ -77,9 +127,60 @@ docker run --rm -p 8080:8080 \
   ghcr.io/juanfont/atalaia:latest
 ```
 
+## Qwen4-35B-A3B on a 40 GiB GPU
+
+Qwen4-35B-A3B beat Gemma 4 26B-A4B on the frozen holdout with the same
+prompts: 28/32 cases against 25/32, 26/32 credentials found against 21/32.
+See the [comparison](../internal/integration/testdata/QWEN4-2026-12-08.md).
+It fits one 40 GiB H100, with almost no room to spare:
+
+```sh
+# vLLM nightly: no release supports qwen4_moe on cu130 yet.
+uv venv --python 3.12 /opt/vllm/venv-nightly
+VIRTUAL_ENV=/opt/vllm/venv-nightly uv pip install -U vllm \
+    --torch-backend=auto --extra-index-url https://wheels.vllm.ai/nightly
+
+VLLM_SPARSE_INDEXER_MAX_LOGITS_MB=64 \
+VLLM_ENGINE_READY_TIMEOUT_S=3600 \
+/opt/vllm/venv-nightly/bin/vllm serve Qwen/Qwen4-35B-A3B-FP8 \
+    --trust-remote-code --language-model-only \
+    --enable-auto-tool-choice --tool-call-parser qwen4 --reasoning-parser qwen4 \
+    --kv-cache-dtype fp8 --attention-config.indexer_kv_dtype fp8 \
+    --max-model-len 114688 --max-num-seqs 1 --max-num-batched-tokens 4096 \
+    --gpu-memory-utilization 0.955 \
+    --enable-prefix-caching --disable-flashinfer-autotune \
+    --host 127.0.0.1 --port 8000
+```
+
+```yaml
+llm:
+  model: Qwen/Qwen4-35B-A3B-FP8
+  max_inflight: 1          # matches --max-num-seqs 1
+  enable_thinking: true
+  thinking_token_budget: 2048
+```
+
+- **`VLLM_SPARSE_INDEXER_MAX_LOGITS_MB=64` is required.** The sparse-attention
+  indexer allocates a 512 MiB prefill workspace that vLLM's memory profiling
+  does not count. Without the cap, the first real request runs out of memory
+  and kills the engine.
+- **The weights need 35.4 GiB on the GPU.** The 20.5 GB n-gram table stays
+  in host RAM, so keep about 25 GB of RAM free.
+- **Memory decides the context.** One sequence at a time leaves 129,867
+  tokens of KV cache, enough for a 114,688-token context. Two sequences
+  with 8192 batched tokens do not fit a 32K context. Read vLLM's
+  `GPU KV cache size` line after any change.
+- **0.955 is the most memory the vGPU allows.** A vGPU holds about
+  1.6 GiB before vLLM starts, and vLLM refuses a utilisation above what is free.
+- **No MTP speculative decoding.** The upstream recipe enables it. On 40 GiB
+  there is no memory left for it.
+- **Cold start takes 4 to 5 minutes.** `/readyz` is 503 until the model answers.
+- **Prompts.** The `gemma4_source` profiles work as they are. A Qwen-specific
+  profile has not been tuned.
+
 ## Model thinking mode
 
-For the evaluated Gemma 4 E4B deployment, enable thinking explicitly:
+For the evaluated Gemma 4 and Qwen4 deployments, enable thinking explicitly:
 
 ```yaml
 llm:
@@ -548,8 +649,8 @@ func notify(projectID int, sha string, v verdict) {
 - **The deep read cannot 503 your scan.** It never joins the LLM queue. It takes the slot only when one is free and nobody is waiting for it, one window at a time, and steps aside the moment an adjudication queues up. Under load it comes back `deferred` or `partial`; the detector-driven verdicts still return as a `200`. `llm.queue_max` is adjudication's alone. Watch `atalaia_deep_scan_total{result="deferred"}` and `{result="partial"}`: both climbing means the backend is saturated and deep coverage is being shed to protect the scan that matters.
 - **Treat `deferred`, `partial` and `skipped` as valid scans.** They are not incomplete. Mark a scan incomplete only on a non-2xx, `detector_errors[]`, or `unreviewed > 0`. A watcher that flags every deferred deep read as "clean result not trustworthy" turns load shedding into lost trust for no reason: the shallow scan it is discarding ran in full. Re-request `deep` later if you want the coverage; do not re-scan.
 - **Shed deep load with `sample_rate` or `max_added_lines`, not `require_findings`.** The deep read exists to find secrets in diffs the detectors missed, and most of those diffs have *zero* detector findings. `require_findings: true` restricts it to diffs the detectors already flagged, which throws away precisely that coverage; it is a precision knob for a deployment where cold recall proves too noisy, not a load lever. To shed load while keeping the coverage you turned deep on for: `sample_rate` runs the deep read on a fraction of eligible pushes, uniformly, so every kind of diff is still sampled; `max_added_lines` skips the biggest diffs, which cost the most windows and are the likeliest to truncate anyway. All three report `status: skipped` with the rule named, so the watcher can tell policy from load. The watcher can also simply not send `deep=true` for pushes it does not care about; it is per-request.
-- **Size `--max-num-seqs` from vLLM's own KV-cache line, not from the GPU's size.** `llm.max_inflight` should match the backend's real parallelism (`--max-num-seqs` for vLLM), and that number is almost never 1. At startup vLLM logs `GPU KV cache size: N tokens` and `Maximum concurrency for <max-model-len> tokens per request: Kx`. A 20 GiB H100 slice running Gemma 4 E4B (fp8 weights, fp8 KV) reports 735k tokens and 5.6x at the full 131k context; an adjudication call is under 24k tokens and a deep window about 7k, so the same cache holds dozens of those in flight. `--max-num-seqs 1` on that host was a leftover from a 10 GiB MIG and cost a busy instance most of its throughput for nothing. Start at 8, set `max_inflight` to match, and watch `vllm:num_preemptions_total`: preemptions climbing means the cache is genuinely full and the number is too high. Raising the *watcher's* concurrency without raising these only deepens the queue.
-- **Cap reasoning when thinking is on.** Gemma 4 with `enable_thinking: true` occasionally reasons until it hits `context_budget.output_tokens` and never writes its answer. vLLM 0.20.2 turns that into a 500 on atalaia's forced tool calls, which surfaces as a failed deep read (`deep window N/M: llm status 500`) or a 502. Set `llm.thinking_token_budget` (2048 with the default 4096 output tokens) so vLLM closes the thinking block and the model still answers. vLLM honours it when started with `--reasoning-parser gemma4`; without a reasoning parser or `--reasoning-config` it rejects every request, so leave it at 0 on other backends. Atalaia also retries a backend 5xx once, which covers the residual cases.
+- **Size `--max-num-seqs` from vLLM's own KV-cache line, not from the GPU's size.** `llm.max_inflight` should match the backend's real parallelism (`--max-num-seqs` for vLLM), and that number is almost never 1. At startup vLLM logs `GPU KV cache size: N tokens` and `Maximum concurrency for <max-model-len> tokens per request: Kx`. A 20 GiB H100 slice running Gemma 4 E4B (fp8 weights, fp8 KV) reports 735k tokens and 5.6x at the full 131k context; an adjudication call is under 24k tokens and a deep window about 7k, so the same cache holds dozens of those in flight. `--max-num-seqs 1` on that host was a leftover from a 10 GiB MIG and cost a busy instance most of its throughput for nothing. Start at 8, set `max_inflight` to match, and watch `vllm:num_preemptions_total`: preemptions climbing means the cache is genuinely full and the number is too high. A model that barely fits flips this: [Qwen4-35B-A3B on 40 GiB](#qwen4-35b-a3b-on-a-40-gib-gpu) runs one sequence, because that memory buys context, and `max_inflight` is 1 to match. Raising the *watcher's* concurrency without raising these only deepens the queue.
+- **Cap reasoning when thinking is on.** Gemma 4 with `enable_thinking: true` occasionally reasons until it hits `context_budget.output_tokens` and never writes its answer. vLLM 0.20.2 turns that into a 500 on atalaia's forced tool calls, which surfaces as a failed deep read (`deep window N/M: llm status 500`) or a 502. Set `llm.thinking_token_budget` (2048 with the default 4096 output tokens) so vLLM closes the thinking block and the model still answers. vLLM honours it when started with a reasoning parser (`--reasoning-parser gemma4` or `qwen4`); without a reasoning parser or `--reasoning-config` it rejects every request, so leave it at 0 on other backends. Atalaia also retries a backend 5xx once, which covers the residual cases.
 - **Keep `llm.deep_scan.review` on.** The deep read proposes with a recall posture, so on its own it reports strings it misjudged: message templates, shell commands, test tokens. Review puts every grounded value through the default-dismiss adjudication a detector finding gets and reports only the confirmed ones. On the evaluation corpus it removed every deep-read false alarm it saw and kept 95% of real catches. It costs one extra LLM call on windows that produced a grounded value. Values it could not review are withheld under `status: partial`, never reported unreviewed. Watch `atalaia_deep_review_total` by `outcome`.
 - **Discoveries are not verdicts.** `discoveries[]` is the lower-trust channel: model judgement grounded against the diff and confirmed by review, with no detector corroborating it. Route it somewhere a human reads (a triage channel, a weekly digest), not to the same pager that `confirmed` verdicts drive, and never to a merge gate.
 - **Cap your own concurrency.** A push can carry dozens of commits and a backfill many pushes. Bound how many `/check` calls are in flight at once (the `checkSem` in the sketch). Atalaia bounds subprocess detectors and the LLM internally, but an unbounded watcher fan-out still buries it under queue depth and earns you 503s. Size the cap to Atalaia's capacity.

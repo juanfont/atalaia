@@ -4,7 +4,7 @@ GO_LDFLAGS = -X github.com/juanfont/atalaia.Version=$(VERSION)
 # Pinned detector versions. Bump deliberately; do not float.
 # Verify upstream release notes before changing.
 TRUFFLEHOG_VERSION ?= 3.90.1
-KINGFISHER_VERSION ?= 1.27.0
+KINGFISHER_VERSION ?= 2.22.0
 
 PREFIX ?= /usr/local
 

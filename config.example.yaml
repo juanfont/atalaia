@@ -29,11 +29,13 @@ server:
   # tree configures POST /scan/tree (multipart upload of repository files
   # scanned in native directory mode). Off when dir is empty. dir must sit
   # on tmpfs (e.g. systemd TemporaryFileSystem=/run/atalaia-tree:mode=0700,size=64M);
-  # Atalaia refuses to start tree mode on a persistent filesystem.
+  # Atalaia refuses to start tree mode on a persistent filesystem. Also set
+  # MemorySwapMax=0 and LimitCORE=0 on the unit; see docs/deployment.md.
   tree:
     dir: ""
     max_files: 2000               # max file parts per request (413 past this)
     max_inflight: 1               # max concurrent /scan/tree requests
+    detect_timeout: 60s           # per-detector limit for one tree; detectors.parallel_timeout is sized for diffs
 
 detectors:
   enabled: [gitleaks, trufflehog]   # add "kingfisher" when installed
@@ -59,21 +61,26 @@ detectors:
     config: ""                      # path to a trufflehog YAML config (custom detectors)
     include_detectors: []           # e.g. ["aws", "gcp"]
     exclude_detectors: []           # e.g. ["generic"]
+    exclude_paths: ""               # /scan/tree only: file of path regexes, e.g. (^|/)fixtures/. Not in extra_args: trufflehog stdin rejects it
     extra_args: []                  # escape hatch for any flag not modeled above
 
-  kingfisher:
+  kingfisher:                       # written against kingfisher 2.22.0
     binary: /usr/local/bin/kingfisher
-    rules: /etc/atalaia/kingfisher-rules.yaml
-    confidence: ""                  # "low" | "medium" | "high" — empty = kingfisher default
+    rules: ""                       # extra rules (--rules-path); empty = built-ins only
+    confidence: ""                  # "low" | "medium" | "high"; empty = kingfisher default
+    validate: false                 # true => check findings against provider APIs (breaks no-egress posture)
+    tmp_dir: /dev/shm               # kingfisher copies stdin here before scanning: must be tmpfs
+    rule_cache_dir: ""              # compiled rules; empty = $HOME/.cache/kingfisher. Owner-only path, see docs/deployment.md
     extra_args: []
 
 llm:
   # Optional, for backends supporting chat_template_kwargs.enable_thinking.
-  # Recommended for the evaluated Gemma 4 E4B prompts; see docs/deployment.md.
+  # Recommended for the evaluated Gemma 4 E4B and Qwen4-35B-A3B backends;
+  # see docs/deployment.md.
   # enable_thinking: true
 
   endpoint: http://127.0.0.1:8000/v1
-  model: google/gemma-4-E4B-it
+  model: google/gemma-4-E4B-it      # on a 40 GiB GPU: Qwen/Qwen4-35B-A3B-FP8 (docs/deployment.md)
   max_inflight: 1                   # concurrent LLM calls; match vLLM --max-num-seqs
   queue_max: 16                     # beyond this Atalaia returns 503
   request_timeout: 90s

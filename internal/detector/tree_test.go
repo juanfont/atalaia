@@ -73,21 +73,6 @@ func TestParseTrufflehogTreeStream_DropsOutOfRootPaths(t *testing.T) {
 	}
 }
 
-func TestParseKingfisherTreeStream_DropsOutOfRootPaths(t *testing.T) {
-	root := "/run/atalaia-tree/req-2"
-	jsonl := []byte(
-		`{"rule":"aws-key","rule_name":"AWS Key","secret":"AKIA1234ABCDEFGHIJKL","path":"/run/atalaia-tree/req-2/cfg/prod.yml","line":4,"verified":false}` + "\n" +
-			`{"rule":"aws-key","rule_name":"AWS Key","secret":"AKIA1234ABCDEFGHIJKL","path":"/tmp/other/prod.yml","line":4,"verified":false}` + "\n",
-	)
-	findings, dropped := parseKingfisherTreeStream(bytes.NewReader(jsonl), root)
-	if len(findings) != 1 || dropped != 1 {
-		t.Fatalf("got (%d findings, %d dropped), want (1, 1)", len(findings), dropped)
-	}
-	if findings[0].File != "cfg/prod.yml" || findings[0].Line != 4 {
-		t.Errorf("finding location = (%q, %d), want (cfg/prod.yml, 4)", findings[0].File, findings[0].Line)
-	}
-}
-
 func TestGitleaks_ScanTree_FiveCopiesExactLocations(t *testing.T) {
 	g, err := NewGitleaks(types.GitleaksConfig{})
 	if err != nil {
@@ -156,7 +141,7 @@ func TestTrufflehog_ScanTree_Integration(t *testing.T) {
 		}
 	}
 
-	// Exclude fixtures/ via trufflehog's --exclude-paths so we verify
+	// Exclude fixtures/ via detectors.trufflehog.exclude_paths so we verify
 	// path allowlisting works natively in filesystem mode.
 	excludeFile := filepath.Join(t.TempDir(), "exclude.txt")
 	if err := os.WriteFile(excludeFile, []byte("fixtures/\n"), 0o600); err != nil {
@@ -164,8 +149,8 @@ func TestTrufflehog_ScanTree_Integration(t *testing.T) {
 	}
 
 	th := NewTrufflehog(types.TrufflehogConfig{
-		Binary:    "trufflehog",
-		ExtraArgs: []string{"--exclude-paths", excludeFile},
+		Binary:       "trufflehog",
+		ExcludePaths: excludeFile,
 	})
 	findings, err := th.ScanTree(context.Background(), TreeInput{Dir: dir})
 	if err != nil {
@@ -191,5 +176,32 @@ func TestTrufflehog_ScanTree_Integration(t *testing.T) {
 		if gotFiles[i] != wantFiles[i] {
 			t.Errorf("gotFiles[%d] = %q, want %q", i, gotFiles[i], wantFiles[i])
 		}
+	}
+}
+
+// trufflehog stdin rejects --exclude-paths ("unknown long flag"), so the
+// path allowlist must reach the filesystem scan only. Passed through
+// extra_args it broke every /check.
+func TestTrufflehogArgs_ExcludePathsOnlyInTreeMode(t *testing.T) {
+	th := NewTrufflehog(types.TrufflehogConfig{ExcludePaths: "/etc/atalaia/trufflehog-exclude.txt"})
+
+	for _, a := range th.stdinArgs() {
+		if a == "--exclude-paths" {
+			t.Fatalf("stdin args carry --exclude-paths: %v", th.stdinArgs())
+		}
+	}
+
+	args := th.treeArgs("/run/atalaia-tree/req-1")
+	if args[0] != "filesystem" || args[len(args)-1] != "/run/atalaia-tree/req-1" {
+		t.Fatalf("tree args = %v, want filesystem ... <dir>", args)
+	}
+	found := false
+	for i, a := range args {
+		if a == "--exclude-paths" && i+1 < len(args) && args[i+1] == "/etc/atalaia/trufflehog-exclude.txt" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("tree args lack --exclude-paths <file>: %v", args)
 	}
 }

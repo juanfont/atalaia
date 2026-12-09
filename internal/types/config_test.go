@@ -2,10 +2,13 @@ package types
 
 import (
 	"bytes"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/juanfont/atalaia/internal/tree"
 	"github.com/rs/zerolog"
 	"github.com/rs/zerolog/log"
 	"github.com/spf13/viper"
@@ -661,6 +664,12 @@ func TestTreeConfigDefaultsAndValidation(t *testing.T) {
 	if cfg.Server.Tree.MaxInflight != 1 {
 		t.Errorf("Tree.MaxInflight default = %d, want 1", cfg.Server.Tree.MaxInflight)
 	}
+	// A 2,000-file, 10 MiB tree took gitleaks 7.6s with the aggressive
+	// rules on 16 idle cores: detectors.parallel_timeout (10s) is sized
+	// for diffs, not trees.
+	if cfg.Server.Tree.DetectTimeout != 60*time.Second {
+		t.Errorf("Tree.DetectTimeout default = %s, want 60s", cfg.Server.Tree.DetectTimeout)
+	}
 
 	cfg.Server.Tree.Dir = "/run/atalaia-tree"
 	cfg.Server.Tree.MaxFiles = 0
@@ -671,5 +680,58 @@ func TestTreeConfigDefaultsAndValidation(t *testing.T) {
 	cfg.Server.Tree.MaxInflight = 0
 	if err := validateConfig(cfg); err == nil || !strings.Contains(err.Error(), "server.tree.max_inflight") {
 		t.Errorf("max_inflight=0 must be rejected when tree.dir is set, got %v", err)
+	}
+	cfg.Server.Tree.MaxInflight = 1
+	cfg.Server.Tree.DetectTimeout = 0
+	if err := validateConfig(cfg); err == nil || !strings.Contains(err.Error(), "server.tree.detect_timeout") {
+		t.Errorf("detect_timeout=0 must be rejected when tree.dir is set, got %v", err)
+	}
+}
+
+func TestValidateConfig_TrufflehogExcludePathsMustExist(t *testing.T) {
+	cfg := deepScanTestConfig()
+	cfg.Detectors.Enabled = []string{"trufflehog"}
+	cfg.Detectors.Trufflehog.Binary = "sh"
+	cfg.Detectors.Trufflehog.ExcludePaths = filepath.Join(t.TempDir(), "missing.txt")
+	if err := validateConfig(cfg); err == nil || !strings.Contains(err.Error(), "detectors.trufflehog.exclude_paths") {
+		t.Fatalf("missing exclude_paths file must be rejected, got %v", err)
+	}
+
+	present := filepath.Join(t.TempDir(), "exclude.txt")
+	if err := os.WriteFile(present, []byte("(^|/)fixtures/\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg.Detectors.Trufflehog.ExcludePaths = present
+	if err := validateConfig(cfg); err != nil && strings.Contains(err.Error(), "exclude_paths") {
+		t.Fatalf("existing exclude_paths file must pass, got %v", err)
+	}
+}
+
+// kingfisher copies stdin to a file under TMPDIR, so tmp_dir must be
+// tmpfs or every diff it scans lands on disk.
+func TestValidateConfig_KingfisherTmpDirMustBeTmpfs(t *testing.T) {
+	cfg := deepScanTestConfig()
+	cfg.Detectors.Enabled = []string{"kingfisher"}
+	cfg.Detectors.Kingfisher.Binary = "sh"
+
+	cfg.Detectors.Kingfisher.TmpDir = ""
+	if err := validateConfig(cfg); err == nil || !strings.Contains(err.Error(), "detectors.kingfisher.tmp_dir") {
+		t.Errorf("empty tmp_dir must be rejected, got %v", err)
+	}
+
+	cfg.Detectors.Kingfisher.TmpDir = t.TempDir()
+	if tree.VerifyTmpfs(cfg.Detectors.Kingfisher.TmpDir) == nil {
+		t.Skip("t.TempDir() is on tmpfs here")
+	}
+	if err := validateConfig(cfg); err == nil || !strings.Contains(err.Error(), "detectors.kingfisher.tmp_dir") {
+		t.Errorf("a persistent tmp_dir must be rejected, got %v", err)
+	}
+
+	if tree.VerifyTmpfs("/dev/shm") != nil {
+		t.Skip("/dev/shm is not tmpfs here")
+	}
+	cfg.Detectors.Kingfisher.TmpDir = "/dev/shm"
+	if err := validateConfig(cfg); err != nil && strings.Contains(err.Error(), "tmp_dir") {
+		t.Errorf("/dev/shm must pass, got %v", err)
 	}
 }
