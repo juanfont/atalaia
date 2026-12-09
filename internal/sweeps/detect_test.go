@@ -165,3 +165,42 @@ func (d multilineDetector) Scan(_ context.Context, diff []byte) ([]detector.Find
 	}
 	return out, nil
 }
+
+// misplacingDetector reports the right value at a wrong path and line.
+type misplacingDetector struct{}
+
+func (misplacingDetector) Name() string    { return "misplace" }
+func (misplacingDetector) InProcess() bool { return true }
+func (misplacingDetector) Scan(_ context.Context, diff []byte) ([]detector.Finding, error) {
+	if !strings.Contains(string(diff), "SECRET_Q") {
+		return nil, nil
+	}
+	return []detector.Finding{{DetectorName: "misplace", File: "nowhere.txt", Line: 99, Match: "SECRET_Q"}}, nil
+}
+
+func TestDetect_UnplaceableFindingFallsBackToBatchCommit(t *testing.T) {
+	r, cs := openRepo(t, buildRepo(t, []step{
+		{Files: map[string]string{"a.txt": "pad\n"}},
+		{Files: map[string]string{"b.txt": "x\ny SECRET_Q\n"}},
+	}))
+	vs, st, err := Detect(context.Background(), r, cs, []detector.Detector{misplacingDetector{}}, cfgBig())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(vs) != 1 || vs[0].FirstFlag.Commit.Hash.String() != shaOf(cs, 1) || vs[0].FirstFlag.File != "b.txt" || vs[0].FirstFlag.Line != 2 {
+		t.Fatalf("values = %+v, stats = %+v", vs, st)
+	}
+}
+
+func TestDetect_SameEscapedPathKeepsAllBlocks(t *testing.T) {
+	r, cs := openRepo(t, buildRepo(t, []step{
+		{Files: map[string]string{"a\nb": "SECRET_N1\n", `a\x0ab`: "SECRET_N2\n"}},
+	}))
+	vs, _, err := Detect(context.Background(), r, cs, []detector.Detector{secretDet()}, cfgBig())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(vs) != 2 {
+		t.Fatalf("values = %+v", vs)
+	}
+}

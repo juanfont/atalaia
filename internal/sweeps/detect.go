@@ -180,30 +180,52 @@ func scanBatch(ctx context.Context, repo *history.Repo, commits []history.Commit
 		}
 		m := map[string][]history.Block{}
 		for _, f := range fa {
-			m[f.Path] = f.Blocks
+			m[f.Path] = append(m[f.Path], f.Blocks...)
 		}
 		adds[p] = m
 		return m, nil
 	}
 	byCommit := map[int][]detector.Finding{}
 	for _, f := range findings {
-		sha, path, ok := history.SplitPath(f.File)
-		p, known := posOf[sha]
-		if !ok || !known || !inBatch[p] {
-			st.Unlocated++
-			continue
+		match := strings.TrimRight(f.Match, "\n")
+		p, path, line, ok := -1, "", 0, false
+		if sha, fpath, split := history.SplitPath(f.File); split {
+			if pp, known := posOf[sha]; known && inBatch[pp] {
+				a, err := addsFor(pp)
+				if err != nil {
+					return nil, err
+				}
+				if line, ok = lineOf(a[fpath], match, f.Line); ok {
+					p, path = pp, fpath
+				}
+			}
 		}
-		a, err := addsFor(p)
-		if err != nil {
-			return nil, err
+		if !ok {
+			// The detector's path or line doesn't hold the value: take
+			// the first commit of the batch, in walk order, whose
+			// added lines do. A value no commit of the batch added was
+			// in context or removed lines, and is not this batch's.
+			for _, b := range batch {
+				a, err := addsFor(b.pos)
+				if err != nil {
+					return nil, err
+				}
+				for _, fp := range sortedPaths(a) {
+					if l, found := lineOf(a[fp], match, 0); found {
+						p, path, line, ok = b.pos, fp, l, true
+						break
+					}
+				}
+				if ok {
+					break
+				}
+			}
 		}
-		line, ok := lineOf(a[path], strings.TrimRight(f.Match, "\n"), f.Line)
 		if !ok {
 			st.Unlocated++
 			continue
 		}
-		f.File, f.Line = path, line
-		f.Match = strings.TrimRight(f.Match, "\n")
+		f.File, f.Line, f.Match = path, line, match
 		byCommit[p] = append(byCommit[p], f)
 	}
 	var out []flagged
@@ -226,6 +248,15 @@ func scanBatch(ctx context.Context, repo *history.Repo, commits []history.Commit
 		return a.Match < b.Match
 	})
 	return out, nil
+}
+
+func sortedPaths(m map[string][]history.Block) []string {
+	out := make([]string, 0, len(m))
+	for k := range m {
+		out = append(out, k)
+	}
+	sort.Strings(out)
+	return out
 }
 
 func byName(dets []detector.Detector, name string) detector.Detector {

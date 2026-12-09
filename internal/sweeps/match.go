@@ -1,70 +1,104 @@
 package sweeps
 
-import "strings"
-
-// matcher finds which of many values occur in a text in one pass: every
-// value is indexed by its first k bytes, k being the shortest value's
-// length capped at 8, and each position of the text is looked up once.
+// matcher finds which of many values occur in a text in one pass, with
+// an Aho-Corasick automaton: time is linear in the text plus the hits
+// reported, whatever the values look like. Each value is reported once
+// per find call, and removed values are not reported again.
 type matcher struct {
-	k      int
-	byHead map[string][]string
+	next  []map[byte]int32
+	fail  []int32
+	out   [][]int32 // value indexes ending at this state (own and via fail links)
+	vals  []string
+	alive []bool
+	live  int
 }
 
 func newMatcher(values []string) *matcher {
-	m := &matcher{k: 8, byHead: map[string][]string{}}
-	for _, v := range values {
-		if len(v) < m.k {
-			m.k = len(v)
-		}
-	}
-	if m.k < 1 {
-		m.k = 1
-	}
+	m := &matcher{next: []map[byte]int32{{}}, fail: []int32{0}, out: [][]int32{nil}}
 	for _, v := range values {
 		if v == "" {
 			continue
 		}
-		h := v[:m.k]
-		m.byHead[h] = append(m.byHead[h], v)
+		s := int32(0)
+		for i := 0; i < len(v); i++ {
+			n, ok := m.next[s][v[i]]
+			if !ok {
+				n = int32(len(m.next))
+				m.next = append(m.next, map[byte]int32{})
+				m.fail = append(m.fail, 0)
+				m.out = append(m.out, nil)
+				m.next[s][v[i]] = n
+			}
+			s = n
+		}
+		m.out[s] = append(m.out[s], int32(len(m.vals)))
+		m.vals = append(m.vals, v)
+		m.alive = append(m.alive, true)
+		m.live++
+	}
+	// Breadth-first fail links; out sets inherit along them.
+	queue := make([]int32, 0, len(m.next))
+	for _, n := range m.next[0] {
+		queue = append(queue, n)
+	}
+	for len(queue) > 0 {
+		s := queue[0]
+		queue = queue[1:]
+		for c, n := range m.next[s] {
+			f := m.fail[s]
+			for {
+				if t, ok := m.next[f][c]; ok && t != n {
+					m.fail[n] = t
+					break
+				}
+				if f == 0 {
+					break
+				}
+				f = m.fail[f]
+			}
+			m.out[n] = append(m.out[n], m.out[m.fail[n]]...)
+			queue = append(queue, n)
+		}
 	}
 	return m
 }
 
-func (m *matcher) empty() bool { return len(m.byHead) == 0 }
+func (m *matcher) empty() bool { return m.live == 0 }
 
-// remove stops matching v.
+// remove stops reporting v.
 func (m *matcher) remove(v string) {
-	h := v[:m.k]
-	list := m.byHead[h]
-	for i, x := range list {
-		if x == v {
-			list = append(list[:i], list[i+1:]...)
-			break
+	for i, x := range m.vals {
+		if x == v && m.alive[i] {
+			m.alive[i] = false
+			m.live--
 		}
-	}
-	if len(list) == 0 {
-		delete(m.byHead, h)
-	} else {
-		m.byHead[h] = list
 	}
 }
 
-// find calls hit for each value found in text with its byte offset,
-// first occurrence of each value only.
+// find calls hit for each live value found in text, with the byte offset
+// of its first occurrence.
 func (m *matcher) find(text string, hit func(value string, offset int)) {
-	var seen map[string]bool
-	for i := 0; i+m.k <= len(text); i++ {
-		cands, ok := m.byHead[text[i:i+m.k]]
-		if !ok {
-			continue
+	if m.live == 0 {
+		return
+	}
+	seen := map[int32]bool{}
+	s := int32(0)
+	for i := 0; i < len(text); i++ {
+		c := text[i]
+		for {
+			if n, ok := m.next[s][c]; ok {
+				s = n
+				break
+			}
+			if s == 0 {
+				break
+			}
+			s = m.fail[s]
 		}
-		for _, v := range cands {
-			if strings.HasPrefix(text[i:], v) && !seen[v] {
-				if seen == nil {
-					seen = map[string]bool{}
-				}
-				seen[v] = true
-				hit(v, i)
+		for _, vi := range m.out[s] {
+			if m.alive[vi] && !seen[vi] {
+				seen[vi] = true
+				hit(m.vals[vi], i+1-len(m.vals[vi]))
 			}
 		}
 	}

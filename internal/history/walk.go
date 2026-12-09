@@ -325,16 +325,17 @@ func addedLines(oldText, newText string) FileAdds {
 	return fa
 }
 
-// escapePath writes control characters as \xNN so a file name can never
-// break a diff line or forge a header.
+// escapePath writes control characters and backslashes as \xNN, so
+// a file name can never break a diff line or forge a header, and two
+// different names never escape to the same text.
 func escapePath(p string) string {
-	if !hasControl(p) {
+	if !needsEscape(p) {
 		return p
 	}
 	var b strings.Builder
 	for i := 0; i < len(p); i++ {
 		c := p[i]
-		if c < 0x20 || c == 0x7f {
+		if c < 0x20 || c == 0x7f || c == '\\' {
 			fmt.Fprintf(&b, "\\x%02x", c)
 			continue
 		}
@@ -343,9 +344,9 @@ func escapePath(p string) string {
 	return b.String()
 }
 
-func hasControl(s string) bool {
+func needsEscape(s string) bool {
 	for i := 0; i < len(s); i++ {
-		if s[i] < 0x20 || s[i] == 0x7f {
+		if s[i] < 0x20 || s[i] == 0x7f || s[i] == '\\' {
 			return true
 		}
 	}

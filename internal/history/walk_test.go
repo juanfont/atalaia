@@ -295,3 +295,13 @@ func TestDiff_UndiffableTreeIsTypedError(t *testing.T) {
 		t.Fatalf("Added err = %v", err)
 	}
 }
+
+func TestEscapePath_Injective(t *testing.T) {
+	a, b := escapePath("a\n"), escapePath(`a\x0a`)
+	if a == b {
+		t.Fatalf("escapePath collides: %q", a)
+	}
+	if escapePath("plain/path.go") != "plain/path.go" {
+		t.Fatal("plain path changed")
+	}
+}
