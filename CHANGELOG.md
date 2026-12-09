@@ -4,6 +4,19 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versioning: [S
 
 ## [Unreleased]
 
+## [0.10.2], 2026-12-09
+
+### Fixed
+
+- **trufflehog findings in `/check` always carry a file and line.**
+  trufflehog's stdin mode rewrites connection URLs (adds the default
+  port, drops the path and query) and returns multi-line values whole,
+  so its value was often not text from the diff and the verdict came
+  back with an empty file and line 0. Atalaia now falls back to the
+  value's first line, then a URL's `user:password@`, then its password.
+  On the evaluation corpus this placed all 6 previously unlocated
+  findings. The reported value is unchanged.
+
 ## [0.10.1], 2026-12-09
 
 ### Fixed
