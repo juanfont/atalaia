@@ -298,7 +298,7 @@ server:
     min_free_bytes: 10GiB
     max_running: 1
     queue_max: 2
-    max_commits: 50000
+    max_commits: 500000
     max_commit_diff_bytes: 1MiB
     max_findings: 2000
     detect_timeout: 60s
@@ -346,9 +346,25 @@ large repositories don't fit.
   dedicated directory with `ReadWritePaths=`, so the rest of the
   filesystem stays read-only to the service.
 
-Before setting defaults, measure a few large public repositories:
-bundle size, pack plus index size, peak RSS while walking, walk time.
-This is the plan's first task. (My call.)
+Measured 2026-12-09 (branches and tags of each public repository,
+`git bundle create --all`; walk = building every commit's diff,
+detectors not included; one process, 16 cores):
+
+| repository | bundle MB | job dir MB | index s | commits | diff MB | skipped at 1 MiB | walk s | peak RSS MB |
+|---|---|---|---|---|---|---|---|---|
+| git/git | 331 | 342 | 57 | 86,585 | 625 | 267 | 823 | 427 |
+| rails/rails | 307 | 335 | 51 | 121,487 | 573 | 240 | 906 | 845 |
+| golang/go | 499 | 520 | 87 | 74,247 | 568 | 1,021 | 1,510 | 845 |
+
+- The job directory is about 1.05 times the bundle, so the 50 GB disk
+  holds the default queue (three 4 GiB bundles plus one index) with
+  room to spare.
+- Memory stays under 1 GB, measured cumulatively across the three.
+- All three exceed the first proposed `max_commits` of 50,000; the
+  default is 500,000.
+- Building diffs alone takes 14 to 25 minutes for these repositories;
+  a sweep also runs detectors and the introducing-commit search, so
+  expect a few times that before the model review.
 
 Production host today: the atalaia unit has no memory limit. The root
 filesystem is ext4 on LVM, not encrypted, 249 GB with 41 GB free (84%

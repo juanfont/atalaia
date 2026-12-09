@@ -418,7 +418,7 @@ func setDefaults() {
 	viper.SetDefault("server.sweeps.min_free_bytes", "10GiB")
 	viper.SetDefault("server.sweeps.max_running", 1)
 	viper.SetDefault("server.sweeps.queue_max", 2)
-	viper.SetDefault("server.sweeps.max_commits", 50000)
+	viper.SetDefault("server.sweeps.max_commits", 500000)
 	viper.SetDefault("server.sweeps.max_commit_diff_bytes", "1MiB")
 	viper.SetDefault("server.sweeps.max_findings", 2000)
 	viper.SetDefault("server.sweeps.max_prompt_tokens", 8000)

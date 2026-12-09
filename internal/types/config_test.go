@@ -749,7 +749,7 @@ func TestSweepsDefaults(t *testing.T) {
 	want := SweepsConfig{
 		Enabled: false, Dir: "/var/lib/atalaia/sweeps",
 		MaxBundleBytes: 4 << 30, MinFreeBytes: 10 << 30,
-		MaxRunning: 1, QueueMax: 2, MaxCommits: 50000, MaxCommitDiffBytes: 1 << 20,
+		MaxRunning: 1, QueueMax: 2, MaxCommits: 500000, MaxCommitDiffBytes: 1 << 20,
 		MaxFindings: 2000, MaxPromptTokens: 8000,
 		DetectTimeout: 60 * time.Second, LLMOutageMax: 30 * time.Minute, MaxRuntime: 24 * time.Hour,
 		ResultGrace: 10 * time.Minute, ResultTTL: 24 * time.Hour,

@@ -51,7 +51,7 @@ server:
   #   min_free_bytes: 10GiB         # 503 unless 2 x max_bundle_bytes + this is free
   #   max_running: 1
   #   queue_max: 2                  # 503 past this
-  #   max_commits: 50000            # the job fails past this
+  #   max_commits: 500000           # the job fails past this
   #   max_commit_diff_bytes: 1MiB   # bigger commits are skipped for detection and counted
   #   max_findings: 2000            # the rest are returned unreviewed
   #   max_prompt_tokens: 8000       # per model call, so a push check never waits long
