@@ -4,6 +4,23 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versioning: [S
 
 ## [Unreleased]
 
+## [0.10.1], 2026-12-09
+
+### Fixed
+
+- **`make install-kingfisher` works again.** kingfisher's install
+  script was removed upstream; the target now downloads the pinned
+  release archive and checks its SHA-256.
+- **`/scan/tree` refuses `.git` paths.** Uploaded git metadata would
+  make the scratch directory a repository to kingfisher, which then
+  reads history and alternates the client controls. kingfisher tree
+  scans also pass `--git-history none`.
+- **`/scan/tree` caps path depth and directory count.** A path may have
+  at most 64 components and 1,024 bytes, and a request may create at
+  most 10,000 directories (413 past that). tmpfs inodes cost RAM that
+  the tmpfs size limit does not bound, so one request of deep paths
+  could create millions of them.
+
 ## [0.10.0], 2026-12-09
 
 ### Added
