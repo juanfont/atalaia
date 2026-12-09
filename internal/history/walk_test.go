@@ -3,9 +3,9 @@ package history
 import (
 	"errors"
 	"strconv"
-	"time"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/juanfont/atalaia/internal/detector"
 )
