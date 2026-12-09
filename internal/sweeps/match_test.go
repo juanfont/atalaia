@@ -77,3 +77,28 @@ func TestMatcher_NestedValuesStayLinear(t *testing.T) {
 		t.Fatal("nested values are not linear")
 	}
 }
+
+func TestLineCounter_OutOfOrderOffsetsStayFast(t *testing.T) {
+	text := strings.Repeat("0123456789\n", 400000) // 4.4 MB
+	lc := newLineCounter(text)
+	done := make(chan bool)
+	go func() {
+		ok := true
+		for i := 0; i < 20000; i++ {
+			off := len(text) - 1 - (i*997)%len(text)
+			got := lc.at(off)
+			if i < 5 && got != strings.Count(text[:off], "\n") {
+				ok = false
+			}
+		}
+		done <- ok
+	}()
+	select {
+	case ok := <-done:
+		if !ok {
+			t.Fatal("wrong line count")
+		}
+	case <-time.After(500 * time.Millisecond):
+		t.Fatal("out-of-order offsets rescan the text")
+	}
+}

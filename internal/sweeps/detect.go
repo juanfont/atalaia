@@ -314,25 +314,28 @@ func placeInBatch(batch []batchCommit, unplaced []detector.Finding, addsFor func
 	return where, nil
 }
 
-// lineCounter turns increasing byte offsets into line indexes in one
-// pass over the text.
+// lineCounter turns byte offsets into line indexes: newline positions
+// are found once, then each lookup is a binary search, whatever order
+// the offsets come in.
 type lineCounter struct {
-	text  string
-	off   int
-	lines int
+	text     string
+	newlines []int
+	indexed  bool
 }
 
 func newLineCounter(text string) *lineCounter { return &lineCounter{text: text} }
 
-// at returns how many newlines precede off. Offsets may come in any
-// order; increasing ones cost one pass in total.
+// at returns how many newlines precede off.
 func (c *lineCounter) at(off int) int {
-	if off < c.off {
-		c.off, c.lines = 0, 0
+	if !c.indexed {
+		for i := 0; i < len(c.text); i++ {
+			if c.text[i] == '\n' {
+				c.newlines = append(c.newlines, i)
+			}
+		}
+		c.indexed = true
 	}
-	c.lines += strings.Count(c.text[c.off:off], "\n")
-	c.off = off
-	return c.lines
+	return sort.SearchInts(c.newlines, off)
 }
 
 // lineOf returns the new-file line where match starts in blocks,
