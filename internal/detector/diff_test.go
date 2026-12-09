@@ -87,3 +87,40 @@ func TestLocateInDiff(t *testing.T) {
 		t.Errorf("expected empty result for missing needle, got (%q, %d)", file, line)
 	}
 }
+
+// A content line that starts with "++ " is written "+++ " in a diff.
+// Inside a hunk that still has lines to read, it is content, not a new
+// file header, or a file's content could reassign later lines to any
+// path it names.
+func TestWalkDiff_HeaderLookalikesInsideHunkAreContent(t *testing.T) {
+	diff := "diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -1,2 +1,4 @@\n line0\n-old\n+line1\n+++ b/evil.txt\n--- a/evil.txt\n+tok=SECRET_Z\n"
+	// The hunk has 2 old lines (line0, old) and 4 new (line0, line1,
+	// "++ b/evil.txt", "tok=SECRET_Z"); "--- a/evil.txt" can't fit the
+	// old count, so it is past the hunk and starts nothing valid.
+	blocks := WalkDiff([]byte(diff))
+	if len(blocks) == 0 || blocks[0].Path != "a.txt" {
+		t.Fatalf("blocks = %+v", blocks)
+	}
+	if blocks[0].StartLine != 2 || !strings.HasPrefix(blocks[0].Content, "line1\n++ b/evil.txt") {
+		t.Fatalf("block 0 = %+v", blocks[0])
+	}
+	if f, _ := LocateInDiff([]byte(diff), "SECRET_Z"); f != "a.txt" {
+		t.Fatalf("SECRET_Z attributed to %q, want a.txt", f)
+	}
+	for _, b := range blocks {
+		if b.Path == "evil.txt" {
+			t.Fatalf("content line became a header: %+v", blocks)
+		}
+	}
+}
+
+func TestWalkDiff_PlusPlusPlusContentKeepsFile(t *testing.T) {
+	diff := "diff --git a/a.txt b/a.txt\n--- /dev/null\n+++ b/a.txt\n@@ -0,0 +1,3 @@\n+line1\n+++ b/evil.txt\n+SECRET_Z\n"
+	blocks := WalkDiff([]byte(diff))
+	if len(blocks) != 1 || blocks[0].Path != "a.txt" || blocks[0].Content != "line1\n++ b/evil.txt\nSECRET_Z" {
+		t.Fatalf("blocks = %+v", blocks)
+	}
+	if f, l := LocateInDiff([]byte(diff), "SECRET_Z"); f != "a.txt" || l != 3 {
+		t.Fatalf("located at %s:%d, want a.txt:3", f, l)
+	}
+}

@@ -164,3 +164,15 @@ func TestClampHelpers(t *testing.T) {
 		t.Errorf("clampMiddle should keep the tail: %q", mid[len(mid)-10:])
 	}
 }
+
+func TestBuildFileIndex_PlusPlusPlusContentKeepsFile(t *testing.T) {
+	diff := "diff --git a/a.txt b/a.txt\n--- /dev/null\n+++ b/a.txt\n@@ -0,0 +1,3 @@\n+line1\n+++ b/evil.txt\n+tok\n"
+	idx := buildFileIndex([]byte(diff))
+	if _, bad := idx["evil.txt"]; bad {
+		t.Fatalf("content line became a header: %v", idx)
+	}
+	fl := idx["a.txt"]
+	if fl == nil || fl.text[3] != "tok" || fl.text[2] != "++ b/evil.txt" {
+		t.Fatalf("a.txt = %+v", fl)
+	}
+}

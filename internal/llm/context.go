@@ -102,31 +102,27 @@ func buildFileIndex(diff []byte) fileIndex {
 
 	sc := bufio.NewScanner(bytes.NewReader(diff))
 	sc.Buffer(make([]byte, 64*1024), 1024*1024)
+	var lines detector.DiffLines
 	for sc.Scan() {
 		line := sc.Text()
-		switch {
-		case strings.HasPrefix(line, "diff --git "):
+		kind, start := lines.Classify(line)
+		switch kind {
+		case detector.LineFileStart:
 			path = ""
 			newLine = 0
-		case strings.HasPrefix(line, "+++ "):
+		case detector.LineNewPath:
 			path = parseNewIndexPath(line[4:])
-		case strings.HasPrefix(line, "--- "):
-			// old-image path; ignored
-		case strings.HasPrefix(line, "@@"):
-			newLine = parseHunkNewStartLocal(line)
-		case strings.HasPrefix(line, "\\ "):
-			// "\ No newline at end of file"
-		case strings.HasPrefix(line, "+"):
+		case detector.LineHunk:
+			newLine = start
+		case detector.LineAdded:
 			add(path, newLine, line[1:])
 			newLine++
-		case strings.HasPrefix(line, "-"):
-			// removed; no advance
-		case strings.HasPrefix(line, " "):
-			add(path, newLine, line[1:])
-			newLine++
-		default:
-			// blank or no-marker — treat as context inside an active hunk
-			if newLine > 0 {
+		case detector.LineContext:
+			// prefixed, or blank/no-marker inside an active hunk
+			if strings.HasPrefix(line, " ") {
+				add(path, newLine, line[1:])
+				newLine++
+			} else if newLine > 0 {
 				add(path, newLine, line)
 				newLine++
 			}

@@ -45,41 +45,34 @@ func WalkDiff(diff []byte) []AddedBlock {
 
 	scanner := bufio.NewScanner(bytes.NewReader(diff))
 	scanner.Buffer(make([]byte, 64*1024), 1024*1024)
+	var lines DiffLines
 	for scanner.Scan() {
 		line := scanner.Text()
-		switch {
-		case strings.HasPrefix(line, "diff --git "):
+		kind, start := lines.Classify(line)
+		switch kind {
+		case LineFileStart:
 			flush()
 			path = ""
 			newLine = 0
-		case strings.HasPrefix(line, "+++ "):
+		case LineNewPath:
 			flush()
 			path = parseNewPath(line[4:])
-		case strings.HasPrefix(line, "--- "):
-			// old-file path; ignored
-		case strings.HasPrefix(line, "@@"):
+		case LineOldPath, LineMarker:
+		case LineHunk:
 			flush()
-			newLine = parseHunkNewStart(line)
-		case strings.HasPrefix(line, "\\ "):
-			// "\ No newline at end of file"
-		case strings.HasPrefix(line, "+"):
+			newLine = start
+		case LineAdded:
 			if len(blockBuf) == 0 {
 				blockStart = newLine
 			}
 			blockBuf = append(blockBuf, line[1:])
 			newLine++
-		case strings.HasPrefix(line, "-"):
+		case LineRemoved:
 			// removed line; new-file line counter does not advance
-		case strings.HasPrefix(line, " "):
-			flush()
-			newLine++
-		default:
-			// Blank or no-marker lines inside a hunk are context. Real
-			// git diffs prefix blank context lines with " ", but many
-			// transports (web APIs, copy-paste, editors that strip
-			// trailing whitespace) drop it — treat unprefixed lines
-			// as context when we are inside a hunk so line numbering
-			// stays correct.
+		case LineContext:
+			// Real git diffs prefix context with " ", but many
+			// transports drop it on blank lines: an unprefixed line
+			// inside a hunk is context too.
 			flush()
 			if newLine > 0 {
 				newLine++
