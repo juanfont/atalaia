@@ -4,6 +4,8 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versioning: [S
 
 ## [Unreleased]
 
+## [0.10.0], 2026-12-09
+
 ### Added
 
 - **Tree scan mode (`POST /scan/tree`).** Opt-in multipart upload of
@@ -34,6 +36,17 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versioning: [S
 
 ### Changed
 
+- **`detectors.kingfisher.rules` is passed as `--rules-path`**, a
+  directory or file of extra rules for kingfisher 2.22.0. The old
+  `--rules` flag no longer exists. Leave it empty to use the built-in
+  rules.
+- **Documented Qwen4-35B-A3B as the 40 GiB backend.** On the frozen
+  holdout, with the same `gemma4_source` prompts, it passed 28/32 cases
+  against 25/32 for Gemma 4 26B-A4B, and found 26/32 credentials against
+  21/32. The serve command, the memory settings it needs (vLLM nightly,
+  `VLLM_SPARSE_INDEXER_MAX_LOGITS_MB=64`, one sequence, 114,688-token
+  context) and the full comparison are in `docs/deployment.md` and
+  `internal/integration/testdata/QWEN4-2026-12-08.md`. No code change.
 - **Fingerprints go only to clients allowed them.** A client declared
   with `fingerprints: true` gets them. Every other client, including the
   one authenticated by `server.auth_token` (now the client `legacy`),
@@ -59,6 +72,39 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versioning: [S
 
 ### Fixed
 
+- **The kingfisher adapter works with kingfisher 2.22.0.** It used
+  flags and an output format kingfisher no longer has (`--stdin`,
+  `--rules`, flat JSON), so it failed on every scan. Its integration
+  test only logged the error. It now reads stdin as `-`, parses the
+  JSONL finding records and skips the audit and summary records,
+  treats exit code 200 as findings, and fails on exit 200 with nothing
+  parsed rather than reporting a clean scan. It passes
+  `--no-update-check` always and `--no-validate` unless
+  `detectors.kingfisher.validate` is set, and `--no-extract-archives`,
+  so an archive in a tree request cannot be unpacked into RAM. A
+  multi-line value such as a private key found in a diff loses the
+  diff's `+` markers and is located by its first line. The integration
+  tests run the real binary, and CI installs it.
+- **kingfisher no longer writes diffs to disk.** It copies stdin to a
+  temporary file. Its `TMPDIR` is now `detectors.kingfisher.tmp_dir`
+  (default `/dev/shm`), which must be tmpfs.
+- **kingfisher's rule cache is warmed at startup**, and Atalaia warns
+  when kingfisher refuses the cache directory. Without a cache every
+  scan spends about 10s compiling rules and times out.
+- **A trufflehog path allowlist no longer breaks `/check`.** The only way
+  to allowlist paths for `/scan/tree` was `--exclude-paths` in
+  `detectors.trufflehog.extra_args`, which also reached `/check`'s
+  `trufflehog stdin`. stdin rejects the flag, so every push scan lost
+  trufflehog. The new `detectors.trufflehog.exclude_paths` goes to the
+  filesystem scan only, and validation refuses a missing file.
+- **Tree scans get their own detector timeout.** `server.tree.detect_timeout`
+  (default 60s) replaces the diff-sized `detectors.parallel_timeout` (10s)
+  for `/scan/tree`. A full 2,000-file, 10 MiB tree took gitleaks 7.6s on
+  an idle 16-core machine.
+- **Tree mode's swap and core-dump requirements are documented.** The
+  design requires `MemorySwapMax=0` and `LimitCORE=0` so tmpfs pages and
+  crash dumps never put secrets on disk. `docs/deployment.md` now says
+  so, next to the tmpfs mount.
 - **A reason quoting the bare value of a quoted match is scrubbed.** The
   value without its surrounding quotes or whitespace is masked too.
 - **Quoted or padded connection strings are read as such.** A URL or DSN
