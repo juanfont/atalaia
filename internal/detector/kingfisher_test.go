@@ -201,9 +201,21 @@ func TestKingfisherWarm(t *testing.T) {
 	if _, err := exec.LookPath("kingfisher"); err != nil {
 		t.Skip("kingfisher not on PATH")
 	}
-	// t.TempDir sits under a world-writable /tmp, which kingfisher
-	// refuses for its rule cache. Warm must say so.
-	k := NewKingfisher(types.KingfisherConfig{Binary: "kingfisher", RuleCacheDir: t.TempDir()})
+	// kingfisher refuses a rule cache with a group- or world-writable
+	// directory in its path. Build one explicitly: where t.TempDir sits
+	// differs between machines. Warm must report the refusal.
+	open := filepath.Join(t.TempDir(), "open")
+	if err := os.Mkdir(open, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(open, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	cache := filepath.Join(open, "cache")
+	if err := os.Mkdir(cache, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	k := NewKingfisher(types.KingfisherConfig{Binary: "kingfisher", RuleCacheDir: cache})
 	res, err := k.Warm(context.Background())
 	if err != nil {
 		t.Fatalf("Warm: %v", err)
