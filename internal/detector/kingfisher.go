@@ -92,8 +92,12 @@ func (k *Kingfisher) bin() string {
 // stdinArgs is the command line for /check: the diff arrives on stdin.
 func (k *Kingfisher) stdinArgs() []string { return k.args("-") }
 
-// treeArgs is the command line for /scan/tree.
-func (k *Kingfisher) treeArgs(dir string) []string { return k.args(dir) }
+// treeArgs is the command line for /scan/tree. --git-history none scans
+// only the uploaded files, never history: /scan/tree refuses .git paths,
+// and this holds even if a repository appeared under dir.
+func (k *Kingfisher) treeArgs(dir string) []string {
+	return append(k.args(dir), "--git-history", "none")
+}
 
 func (k *Kingfisher) args(input string) []string {
 	// --no-extract-archives: kingfisher would unpack archives found in

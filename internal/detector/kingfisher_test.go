@@ -79,6 +79,11 @@ func TestKingfisherArgs(t *testing.T) {
 	if tree[0] != "scan" || tree[1] != "/run/atalaia-tree/req-1" {
 		t.Errorf("tree args = %v, want scan <dir> ...", tree)
 	}
+	// Only the uploaded files: never git history, even if a repository
+	// appeared under the request directory.
+	if !strings.Contains(strings.Join(tree, " "), "--git-history none") {
+		t.Errorf("tree args %v lack --git-history none", tree)
+	}
 
 	k = NewKingfisher(types.KingfisherConfig{Validate: true})
 	if strings.Contains(strings.Join(k.stdinArgs(), " "), "--no-validate") {

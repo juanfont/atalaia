@@ -18,6 +18,20 @@ import (
 // ErrInvalidPath marks a rejected repository path from a client request.
 var ErrInvalidPath = errors.New("invalid path")
 
+// ErrTooManyDirs marks a request whose paths would create more
+// directories than one request may. The API answers 413.
+var ErrTooManyDirs = errors.New("too many directories")
+
+const (
+	// MaxPathComponents and MaxPathBytes cap one repository path. Every
+	// component may become a directory, and tmpfs inodes cost RAM that
+	// the tmpfs size limit does not bound.
+	MaxPathComponents = 64
+	MaxPathBytes      = 1024
+	// DefaultMaxDirs caps the directories one request may create.
+	DefaultMaxDirs = 10000
+)
+
 // ErrPathConflict marks a file path colliding with an existing file or
 // directory in the same request (e.g. duplicate path, or both "a" and "a/b").
 var ErrPathConflict = errors.New("path conflict")
@@ -85,8 +99,10 @@ func cleanDir(dir string) error {
 
 // RequestDir is one request's isolated directory inside a Store.
 type RequestDir struct {
-	root string
-	seen map[string]struct{}
+	root    string
+	seen    map[string]struct{}
+	dirs    int
+	maxDirs int
 }
 
 // NewRequestDir creates a fresh mode-0700 directory for one request.
@@ -100,8 +116,9 @@ func (s *Store) NewRequestDir() (*RequestDir, error) {
 		return nil, fmt.Errorf("tree store: chmod request dir: %w", err)
 	}
 	return &RequestDir{
-		root: root,
-		seen: map[string]struct{}{},
+		root:    root,
+		seen:    map[string]struct{}{},
+		maxDirs: DefaultMaxDirs,
 	}, nil
 }
 
@@ -123,9 +140,16 @@ func (r *RequestDir) Cleanup() error {
 //   - not absolute, no trailing slash, no empty components
 //   - no "." or ".." components
 //   - cleaned form equals the given form
+//   - no ".git" component, in any case: it would make the request
+//     directory a repository to the detectors, which then read git
+//     metadata the client controls
+//   - at most MaxPathBytes bytes and MaxPathComponents components
 func ValidatePath(p string) error {
 	if p == "" {
 		return fmt.Errorf("%w: empty path", ErrInvalidPath)
+	}
+	if len(p) > MaxPathBytes {
+		return fmt.Errorf("%w: path longer than %d bytes", ErrInvalidPath, MaxPathBytes)
 	}
 	if !utf8.ValidString(p) {
 		return fmt.Errorf("%w: path is not valid UTF-8", ErrInvalidPath)
@@ -144,12 +168,19 @@ func ValidatePath(p string) error {
 	if strings.Contains(p, "//") {
 		return fmt.Errorf("%w: empty path component", ErrInvalidPath)
 	}
-	for _, seg := range strings.Split(p, "/") {
+	segs := strings.Split(p, "/")
+	if len(segs) > MaxPathComponents {
+		return fmt.Errorf("%w: more than %d path components", ErrInvalidPath, MaxPathComponents)
+	}
+	for _, seg := range segs {
 		if seg == "" {
 			return fmt.Errorf("%w: empty path component", ErrInvalidPath)
 		}
 		if seg == "." || seg == ".." {
 			return fmt.Errorf("%w: disallowed path component %q", ErrInvalidPath, seg)
+		}
+		if strings.EqualFold(seg, ".git") {
+			return fmt.Errorf("%w: .git paths are not scanned", ErrInvalidPath)
 		}
 	}
 	if path.Clean(p) != p {
@@ -175,7 +206,7 @@ func (r *RequestDir) WriteFile(relPath string, data []byte) error {
 	}
 
 	parent := filepath.Dir(full)
-	if err := mkdirAllSafe(r.root, parent); err != nil {
+	if err := r.mkdirAllSafe(parent); err != nil {
 		return err
 	}
 
@@ -209,10 +240,11 @@ func isWithin(root, target string) bool {
 	return strings.HasPrefix(cleanTarget, cleanRoot+string(filepath.Separator))
 }
 
-// mkdirAllSafe creates every directory component between root and target
-// with mode 0700, refusing symlinks or regular files along the way.
-func mkdirAllSafe(root, target string) error {
-	cleanRoot := filepath.Clean(root)
+// mkdirAllSafe creates every directory component between the request
+// root and target with mode 0700, refusing symlinks or regular files
+// along the way, and counts them against maxDirs.
+func (r *RequestDir) mkdirAllSafe(target string) error {
+	cleanRoot := filepath.Clean(r.root)
 	cleanTarget := filepath.Clean(target)
 	if cleanTarget == cleanRoot {
 		return nil
@@ -237,9 +269,13 @@ func mkdirAllSafe(root, target string) error {
 		if !os.IsNotExist(err) {
 			return err
 		}
+		if r.maxDirs > 0 && r.dirs >= r.maxDirs {
+			return fmt.Errorf("%w: request creates more than %d directories", ErrTooManyDirs, r.maxDirs)
+		}
 		if err := os.Mkdir(cur, 0o700); err != nil {
 			return err
 		}
+		r.dirs++
 	}
 	return nil
 }

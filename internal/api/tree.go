@@ -233,6 +233,9 @@ func readTreeRequest(w http.ResponseWriter, r *http.Request, reqDir *tree.Reques
 		}
 
 		if err := reqDir.WriteFile(rawPath, data); err != nil {
+			if errors.Is(err, tree.ErrTooManyDirs) {
+				return nil, 0, http.StatusRequestEntityTooLarge, err
+			}
 			if errors.Is(err, tree.ErrInvalidPath) || errors.Is(err, tree.ErrPathConflict) {
 				return nil, 0, http.StatusBadRequest, err
 			}

@@ -15,6 +15,9 @@ func TestValidatePath(t *testing.T) {
 		"src/db.py",
 		"a/b/c/file.env",
 		".github/workflows/ci.yml",
+		".gitignore",
+		"docs/.gitkeep",
+		strings.Repeat("a/", MaxPathComponents-1) + "f",
 		"dir with spaces/file-1_2.txt",
 		"unicode/日本語.go",
 	}
@@ -45,6 +48,17 @@ func TestValidatePath(t *testing.T) {
 		{"tab", "a\tb"},
 		{"del char", "a\x7fb"},
 		{"non utf8", "a/\xff/b"},
+		// A .git component would make the request directory look like
+		// a repository to the detectors, which then read git metadata
+		// (alternates, packs) the client controls.
+		{"git dir", ".git/config"},
+		{"nested git dir", "vendor/lib/.git/HEAD"},
+		{"git file", "sub/.git"},
+		{"git dir case", ".GIT/config"},
+		// Every component may become a directory: cap depth and length
+		// so one path cannot create thousands of tmpfs inodes.
+		{"too deep", strings.Repeat("a/", MaxPathComponents) + "f"},
+		{"too long", strings.Repeat("x", MaxPathBytes+1)},
 	}
 	for _, tc := range invalid {
 		t.Run(tc.name, func(t *testing.T) {
@@ -148,5 +162,29 @@ func TestRequestDir_WriteDuplicateConflictAndCleanup(t *testing.T) {
 	}
 	if _, err := os.Stat(root); !os.IsNotExist(err) {
 		t.Errorf("request dir %q still exists after Cleanup: %v", root, err)
+	}
+}
+
+// Path caps bound one path; the directory cap bounds a request whose
+// many short paths each add new directories.
+func TestRequestDir_DirectoryCap(t *testing.T) {
+	store, err := OpenUnchecked(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	rd, err := store.NewRequestDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rd.Cleanup()
+	rd.maxDirs = 3
+	for i, p := range []string{"a/f", "b/f", "c/d/f"} {
+		err := rd.WriteFile(p, []byte("x"))
+		if i < 2 && err != nil {
+			t.Fatalf("WriteFile(%q) = %v", p, err)
+		}
+		if i == 2 && !errors.Is(err, ErrTooManyDirs) {
+			t.Fatalf("WriteFile(%q) = %v, want ErrTooManyDirs", p, err)
+		}
 	}
 }
