@@ -30,7 +30,14 @@ var (
 	ErrPartialBundle = errors.New("partial bundle: it depends on commits it does not contain; create it with --all")
 	// ErrNoCommits: no ref in the bundle resolves to a commit.
 	ErrNoCommits = errors.New("bundle has no ref that points at a commit")
+	// ErrObjectTooLarge: an object, or what a delta expands to, is over
+	// the size limit. go-git inflates each object whole while indexing,
+	// so its size, not the bundle's, bounds memory.
+	ErrObjectTooLarge = errors.New("bundle holds an object over server.sweeps.max_object_bytes")
 )
+
+// DefaultMaxObjectBytes is Open's object size limit.
+const DefaultMaxObjectBytes = 512 << 20
 
 // maxHeaderLine bounds one header line; ref names are short.
 const maxHeaderLine = 4096
@@ -130,9 +137,19 @@ type Repo struct {
 	SkippedRefs int
 }
 
-// Open indexes the bundle at bundlePath into object storage under dir.
-// dir must exist; Open writes a packfile and its index there.
+// Open is OpenLimited with DefaultMaxObjectBytes.
 func Open(bundlePath, dir string) (*Repo, error) {
+	return OpenLimited(bundlePath, dir, DefaultMaxObjectBytes)
+}
+
+// OpenLimited indexes the bundle at bundlePath into object storage
+// under dir, after checking that no object, and nothing a delta expands
+// to, is over maxObjectBytes. dir must exist; OpenLimited writes a
+// packfile and its index there.
+func OpenLimited(bundlePath, dir string, maxObjectBytes int64) (*Repo, error) {
+	if err := checkObjectSizes(bundlePath, maxObjectBytes); err != nil {
+		return nil, err
+	}
 	f, err := os.Open(bundlePath)
 	if err != nil {
 		return nil, err
@@ -187,4 +204,78 @@ func peel(st storer.EncodedObjectStorer, h plumbing.Hash) (plumbing.Hash, bool) 
 		}
 	}
 	return h, false
+}
+
+// checkObjectSizes reads every object header in the bundle's packfile,
+// and the size header of every delta, without inflating anything whole.
+func checkObjectSizes(bundlePath string, max int64) error {
+	f, err := os.Open(bundlePath)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	br := bufio.NewReaderSize(f, 1<<16)
+	if _, err := ReadHeader(br); err != nil {
+		return err
+	}
+	sc := packfile.NewScanner(br)
+	_, n, err := sc.Header()
+	if err != nil {
+		return fmt.Errorf("reading packfile: %w", err)
+	}
+	for i := uint32(0); i < n; i++ {
+		h, err := sc.NextObjectHeader()
+		if err != nil {
+			return fmt.Errorf("reading packfile: %w", err)
+		}
+		if h.Length > max {
+			return ErrObjectTooLarge
+		}
+		if h.Type != plumbing.OFSDeltaObject && h.Type != plumbing.REFDeltaObject {
+			continue
+		}
+		rc, err := sc.ReadObject()
+		if err != nil {
+			return fmt.Errorf("reading packfile: %w", err)
+		}
+		target, err := deltaTargetSize(rc)
+		if err == nil {
+			// Read to the end: the scanner can't skip what's left of a
+			// stream it can't seek. The delta itself is under max.
+			_, err = io.Copy(io.Discard, rc)
+		}
+		_ = rc.Close()
+		if err != nil {
+			return fmt.Errorf("reading packfile: %w", err)
+		}
+		if target > max {
+			return ErrObjectTooLarge
+		}
+	}
+	return nil
+}
+
+// deltaTargetSize reads a git delta's two leading size varints and
+// returns the second: the size of the object the delta produces.
+func deltaTargetSize(r io.Reader) (int64, error) {
+	br := bufio.NewReaderSize(r, 32)
+	var sizes [2]int64
+	for i := range sizes {
+		var v int64
+		for shift := uint(0); ; shift += 7 {
+			if shift > 56 {
+				return 0, errors.New("delta size header too long")
+			}
+			c, err := br.ReadByte()
+			if err != nil {
+				return 0, err
+			}
+			v |= int64(c&0x7f) << shift
+			if c&0x80 == 0 {
+				break
+			}
+		}
+		sizes[i] = v
+	}
+	return sizes[1], nil
 }

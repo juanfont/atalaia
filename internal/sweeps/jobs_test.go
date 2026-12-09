@@ -37,7 +37,7 @@ func (c *clock) Now() time.Time      { c.mu.Lock(); defer c.mu.Unlock(); return 
 func (c *clock) Add(d time.Duration) { c.mu.Lock(); c.now = c.now.Add(d); c.mu.Unlock() }
 func newClock() *clock               { return &clock{now: time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC)} }
 func testCfg(dir string) types.SweepsConfig {
-	return types.SweepsConfig{Enabled: true, Dir: dir, MaxBundleBytes: 1 << 20, MinFreeBytes: 0,
+	return types.SweepsConfig{Enabled: true, Dir: dir, MaxBundleBytes: 1 << 20, MaxObjectBytes: 1 << 20, MinFreeBytes: 0,
 		MaxRunning: 1, QueueMax: 2, MaxRuntime: time.Hour, LLMOutageMax: 30 * time.Minute,
 		ResultGrace: 10 * time.Minute, ResultTTL: 24 * time.Hour}
 }
@@ -367,4 +367,27 @@ func TestSubmit_ReservesSpaceForUploadsInFlight(t *testing.T) {
 	}
 	_ = pw.CloseWithError(errors.New("client went away"))
 	<-done
+}
+
+func TestJob_OversizedObjectFailsClearly(t *testing.T) {
+	g := newGate()
+	close(g.release)
+	dir := filepath.Join(t.TempDir(), "sweeps")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	cfg := testCfg(dir)
+	cfg.MaxObjectBytes = 1
+	m := NewManager(cfg, g.run, ManagerOptions{Now: newClock().Now})
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(func() { cancel(); m.Wait() })
+	m.Start(ctx)
+	v, err := m.Submit("portal", bytes.NewReader(bundleBytes(t)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := waitStatus(t, m, "portal", v.ID, StatusFailed)
+	if !strings.Contains(got.Err, "max_object_bytes") {
+		t.Fatalf("err = %q", got.Err)
+	}
 }

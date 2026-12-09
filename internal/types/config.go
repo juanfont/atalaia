@@ -63,6 +63,7 @@ type SweepsConfig struct {
 	Enabled            bool
 	Dir                string
 	MaxBundleBytes     int64
+	MaxObjectBytes     int64
 	MinFreeBytes       int64
 	MaxRunning         int
 	QueueMax           int
@@ -416,6 +417,7 @@ func setDefaults() {
 	viper.SetDefault("server.sweeps.dir", "/var/lib/atalaia/sweeps")
 	viper.SetDefault("server.sweeps.max_bundle_bytes", "4GiB")
 	viper.SetDefault("server.sweeps.min_free_bytes", "10GiB")
+	viper.SetDefault("server.sweeps.max_object_bytes", "512MiB")
 	viper.SetDefault("server.sweeps.max_running", 1)
 	viper.SetDefault("server.sweeps.queue_max", 2)
 	viper.SetDefault("server.sweeps.max_commits", 500000)
@@ -539,6 +541,9 @@ func readSweepsConfig() (SweepsConfig, error) {
 		return s, err
 	}
 	if s.MinFreeBytes, err = byteSize("server.sweeps.min_free_bytes"); err != nil {
+		return s, err
+	}
+	if s.MaxObjectBytes, err = byteSize("server.sweeps.max_object_bytes"); err != nil {
 		return s, err
 	}
 	n, err := byteSize("server.sweeps.max_commit_diff_bytes")
@@ -783,6 +788,7 @@ func validateConfig(cfg *Config) error {
 			ok   bool
 		}{
 			{"server.sweeps.max_bundle_bytes must be > 0", s.MaxBundleBytes > 0},
+			{"server.sweeps.max_object_bytes must be > 0", s.MaxObjectBytes > 0},
 			{"server.sweeps.min_free_bytes must be >= 0", s.MinFreeBytes >= 0},
 			{"server.sweeps.max_running must be >= 1", s.MaxRunning >= 1},
 			{"server.sweeps.queue_max must be >= 0", s.QueueMax >= 0},

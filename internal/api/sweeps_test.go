@@ -78,7 +78,7 @@ func newSweepServer(t *testing.T, enabled bool, run sweeps.RunFunc) *httptest.Se
 	t.Helper()
 	dir := filepath.Join(t.TempDir(), "sweeps")
 	_ = os.Mkdir(dir, 0o700)
-	scfg := types.SweepsConfig{Enabled: enabled, Dir: dir, MaxBundleBytes: 64 << 10, MaxRunning: 1, QueueMax: 2,
+	scfg := types.SweepsConfig{Enabled: enabled, Dir: dir, MaxBundleBytes: 64 << 10, MaxObjectBytes: 1 << 20, MaxRunning: 1, QueueMax: 2,
 		MaxRuntime: time.Hour, LLMOutageMax: time.Hour, ResultGrace: time.Hour, ResultTTL: time.Hour}
 	cfg := &types.Config{
 		Fingerprint: types.FingerprintConfig{Key: bytes.Repeat([]byte{7}, 32), Version: "v1"},

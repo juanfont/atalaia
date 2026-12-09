@@ -748,7 +748,7 @@ func TestSweepsDefaults(t *testing.T) {
 	s := cfg.Server.Sweeps
 	want := SweepsConfig{
 		Enabled: false, Dir: "/var/lib/atalaia/sweeps",
-		MaxBundleBytes: 4 << 30, MinFreeBytes: 10 << 30,
+		MaxBundleBytes: 4 << 30, MinFreeBytes: 10 << 30, MaxObjectBytes: 512 << 20,
 		MaxRunning: 1, QueueMax: 2, MaxCommits: 500000, MaxCommitDiffBytes: 1 << 20,
 		MaxFindings: 2000, MaxPromptTokens: 8000,
 		DetectTimeout: 60 * time.Second, LLMOutageMax: 30 * time.Minute, MaxRuntime: 24 * time.Hour,
@@ -788,6 +788,7 @@ func TestSweepsValidation(t *testing.T) {
 		"server.sweeps.max_running":           func(s *SweepsConfig) { s.MaxRunning = 0 },
 		"server.sweeps.queue_max":             func(s *SweepsConfig) { s.QueueMax = -1 },
 		"server.sweeps.max_bundle_bytes":      func(s *SweepsConfig) { s.MaxBundleBytes = 0 },
+		"server.sweeps.max_object_bytes":      func(s *SweepsConfig) { s.MaxObjectBytes = 0 },
 		"server.sweeps.min_free_bytes":        func(s *SweepsConfig) { s.MinFreeBytes = -1 },
 		"server.sweeps.max_commits":           func(s *SweepsConfig) { s.MaxCommits = 0 },
 		"server.sweeps.max_commit_diff_bytes": func(s *SweepsConfig) { s.MaxCommitDiffBytes = 0 },

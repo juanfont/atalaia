@@ -92,3 +92,33 @@ func TestOpen_NoCommits(t *testing.T) {
 		t.Fatalf("err = %v, want ErrNoCommits", err)
 	}
 }
+
+func TestOpenLimited_RefusesOversizedObject(t *testing.T) {
+	b := makeBundle(t, []commitStep{{Files: map[string]string{"big.txt": strings.Repeat("x", 4096), "s.txt": "s\n"}}})
+	_, err := OpenLimited(b, t.TempDir(), 1024)
+	if !errors.Is(err, ErrObjectTooLarge) {
+		t.Fatalf("err = %v, want ErrObjectTooLarge", err)
+	}
+	if _, err := OpenLimited(b, t.TempDir(), 1<<20); err != nil {
+		t.Fatalf("within the cap: %v", err)
+	}
+}
+
+func TestOpenLimited_RefusesOversizedDeltaTarget(t *testing.T) {
+	base := strings.Repeat("abcdefghij0123456789\n", 300) // 6.3 KB
+	b := makeBundle(t, []commitStep{
+		{Files: map[string]string{"a.txt": base}},
+		{Files: map[string]string{"a.txt": strings.Repeat(base, 8)}},
+	})
+	if _, err := OpenLimited(b, t.TempDir(), 16<<10); !errors.Is(err, ErrObjectTooLarge) {
+		t.Fatalf("err = %v, want ErrObjectTooLarge for a 50 KB result", err)
+	}
+}
+
+func TestDeltaTargetSize(t *testing.T) {
+	// source size 300 (0xac 0x02), target size 70000 (0xf0 0xa2 0x04)
+	n, err := deltaTargetSize(strings.NewReader("\xac\x02\xf0\xa2\x04rest"))
+	if err != nil || n != 70000 {
+		t.Fatalf("n=%d err=%v", n, err)
+	}
+}

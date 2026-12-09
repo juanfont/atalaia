@@ -48,6 +48,7 @@ server:
   #   enabled: false
   #   dir: /var/lib/atalaia/sweeps  # owned by atalaia, mode 0700; wiped at startup
   #   max_bundle_bytes: 4GiB        # 413 past this
+  #   max_object_bytes: 512MiB      # a sweep fails if any object, inflated, is bigger: indexing holds each object whole in memory
   #   min_free_bytes: 10GiB         # 503 unless 2 x max_bundle_bytes + this is free
   #   max_running: 1
   #   queue_max: 2                  # 503 past this

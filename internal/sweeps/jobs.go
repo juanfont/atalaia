@@ -24,6 +24,9 @@ var (
 	ErrQueueFull = errors.New("sweep queue is full")
 	// ErrNoSpace: the sweep volume lacks room for another upload.
 	ErrNoSpace = errors.New("not enough free space for another sweep")
+	// ErrModelUnreachable: the model stayed down past
+	// server.sweeps.llm_outage_max while the sweep waited to review.
+	ErrModelUnreachable = errors.New("model unreachable for longer than server.sweeps.llm_outage_max")
 )
 
 type Status string
@@ -369,7 +372,7 @@ func (m *Manager) execute(ctx context.Context, j *job) ([]Finding, Stats, error)
 		return nil, Stats{}, err
 	}
 	bundle := filepath.Join(j.dir, "bundle")
-	repo, err := history.Open(bundle, objects)
+	repo, err := history.OpenLimited(bundle, objects, m.cfg.MaxObjectBytes)
 	_ = os.Remove(bundle)
 	if err != nil {
 		return nil, Stats{}, err
@@ -384,7 +387,7 @@ func (m *Manager) execute(ctx context.Context, j *job) ([]Finding, Stats, error)
 // publicError keeps error text the caller can act on and hides the rest,
 // which may quote repository content, behind a pointer to the log.
 func publicError(err error) string {
-	for _, known := range []error{history.ErrTooManyCommits, history.ErrNoCommits, history.ErrNotBundle, history.ErrPartialBundle} {
+	for _, known := range []error{history.ErrTooManyCommits, history.ErrNoCommits, history.ErrNotBundle, history.ErrPartialBundle, history.ErrObjectTooLarge, ErrModelUnreachable} {
 		if errors.Is(err, known) {
 			return known.Error()
 		}
