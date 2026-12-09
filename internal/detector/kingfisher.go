@@ -235,8 +235,13 @@ func parseKingfisherStream(r io.Reader, diff []byte) []Finding {
 			return
 		}
 		f.Match = stripDiffMarkers(f.Match)
-		first, _, _ := strings.Cut(f.Match, "\n")
-		f.File, f.Line = locateInDiff(diff, first)
+		if strings.Contains(f.Match, "\n") {
+			// Whole value only: a first line such as "-----BEGIN ...
+			// KEY-----" could match a decoy key earlier in the diff.
+			f.File, f.Line = locateInBlocks(diff, strings.TrimRight(f.Match, "\n"))
+		} else {
+			f.File, f.Line = locateInDiff(diff, f.Match)
+		}
 		out = append(out, f)
 	})
 	return out

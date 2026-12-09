@@ -92,3 +92,41 @@ func TestParseTrufflehogStream_LocatesRewrittenValues(t *testing.T) {
 		t.Errorf("match must stay trufflehog's value, got %q", out[0].Match)
 	}
 }
+
+// A fallback must not land on a decoy: the same password on a line
+// without the URL's host, or a different key with the same BEGIN line.
+// Placing a finding on the wrong line hands the model the wrong context.
+func TestParseTrufflehogStream_FallbacksIgnoreDecoys(t *testing.T) {
+	diff := []byte("diff --git a/app/db.py b/app/db.py\n--- /dev/null\n+++ b/app/db.py\n@@ -0,0 +1,3 @@\n" +
+		"+# example only: password = \"Plain-pw\"\n" +
+		"+DEFAULT_ADMIN = \"admin\"\n" +
+		"+cache = \"redis://:Plain-pw@cache.internal\"\n" +
+		"diff --git a/deploy/key.pem b/deploy/key.pem\n--- /dev/null\n+++ b/deploy/key.pem\n@@ -0,0 +1,8 @@\n" +
+		"+-----BEGIN TEST KEY-----\n" +
+		"+REVDT1k=\n" +
+		"+-----END TEST KEY-----\n" +
+		"+\n" +
+		"+-----BEGIN TEST KEY-----\n" +
+		"+QUJDREVG\n" +
+		"+-----END TEST KEY-----\n" +
+		"+# end\n")
+	jsonl := []byte(`{"DetectorName":"Redis","Raw":"redis://:Plain-pw@cache.internal:6379"}
+{"DetectorName":"PrivateKey","Raw":"-----BEGIN TEST KEY-----\nQUJDREVG\n-----END TEST KEY-----\n"}
+{"DetectorName":"Postgres","Raw":"postgresql://admin:admin@elsewhere.internal:5432"}
+`)
+	out := parseTrufflehogStream(bytes.NewReader(jsonl), diff)
+	if len(out) != 3 {
+		t.Fatalf("got %d findings, want 3", len(out))
+	}
+	if out[0].File != "app/db.py" || out[0].Line != 3 {
+		t.Errorf("Redis located at (%q, %d), want the URL's line (app/db.py, 3), not the decoy", out[0].File, out[0].Line)
+	}
+	if out[1].File != "deploy/key.pem" || out[1].Line != 5 {
+		t.Errorf("key located at (%q, %d), want the matching key (deploy/key.pem, 5), not the decoy", out[1].File, out[1].Line)
+	}
+	// Nothing in the diff holds this URL's host: no location beats a
+	// wrong one ("admin" alone appears on line 2).
+	if out[2].File != "" || out[2].Line != 0 {
+		t.Errorf("unconfirmed URL located at (%q, %d), want none", out[2].File, out[2].Line)
+	}
+}

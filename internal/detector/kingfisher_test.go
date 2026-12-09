@@ -227,7 +227,7 @@ func TestKingfisherWarm(t *testing.T) {
 
 // On stdin kingfisher scans the diff text, so a multi-line value comes
 // back with each continuation line's "+" marker. The match must be the
-// file's value, and it is located by its first line.
+// file's value, and it is located whole, where it starts.
 func TestParseKingfisherStream_MultiLineDiffValue(t *testing.T) {
 	diff := []byte("diff --git a/k.pem b/k.pem\n--- /dev/null\n+++ b/k.pem\n@@ -0,0 +1,4 @@\n" +
 		"+# key\n+-----BEGIN TEST KEY-----\n+QUJDREVG\n+-----END TEST KEY-----\n")
