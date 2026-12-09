@@ -7,7 +7,8 @@ and any other AGENTS.md-aware tool).
 
 Atalaia is a stateless HTTP service that filters false positives out of
 `gitleaks` and `trufflehog` secret-scanner findings using a local
-OpenAI-API-compatible LLM (default: vLLM serving Gemma 4 E4B). Callers
+OpenAI-API-compatible LLM (deployed: vLLM serving Qwen4-35B-A3B FP8;
+small-GPU default: Gemma 4 E4B). Callers
 POST a unified diff to `/check`. Atalaia runs the regex detectors,
 deduplicates findings, asks the LLM to adjudicate, returns verdicts.
 Detectors detect, the LLM decides.
@@ -86,9 +87,13 @@ container image. Enabling/disabling is a config flag, not a reinstall.
 
 ### LLM layer
 
-- Backend: any OpenAI chat-completions-compatible endpoint. Default
-  deployment: vLLM with Gemma 4 E4B (FP8 weights + FP8 KV cache,
-  `--max-num-seqs 1`, `--max-model-len 131072`, prefix caching).
+- Backend: any OpenAI chat-completions-compatible endpoint. Production
+  deployment (since 2026-12-08): vLLM nightly with Qwen4-35B-A3B FP8 on a
+  40 GiB H100 (`--max-num-seqs 1`, `--max-model-len 114688`, FP8 KV,
+  prefix caching, `VLLM_SPARSE_INDEXER_MAX_LOGITS_MB=64`). Prompts are
+  still the `gemma4_source` profiles. See
+  [docs/deployment.md](docs/deployment.md#qwen4-35b-a3b-on-a-40-gib-gpu).
+  Small-GPU default: Gemma 4 E4B (FP8 weights + FP8 KV cache).
 - Response shape via `response_format: json_schema` when the backend
   supports it. Atalaia currently omits `response_format` because vLLM's
   xgrammar wedged Gemma 4 E2B (see [internal-docs/vllm-host.md](internal-docs/vllm-host.md)).

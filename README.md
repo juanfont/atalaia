@@ -9,7 +9,7 @@
 
 Secret detection for git commits, with a local LLM cutting the false positives.
 
-Atalaia is a stateless HTTP service. Clients POST a unified diff. Atalaia runs `gitleaks` and `trufflehog`, hands the findings to a local OpenAI-compatible LLM (default: [vLLM](https://docs.vllm.ai) serving Gemma 4 E4B), and returns one verdict per finding, `confirmed` or `dismissed`. Detectors give you recall. The LLM gives you precision good enough that confirmed findings can drive direct developer notifications without a human triage step.
+Atalaia is a stateless HTTP service. Clients POST a unified diff. Atalaia runs `gitleaks` and `trufflehog`, hands the findings to a local OpenAI-compatible LLM (default: [vLLM](https://docs.vllm.ai) serving Gemma 4 E4B; on a 40 GiB GPU, Qwen4-35B-A3B scores better), and returns one verdict per finding, `confirmed` or `dismissed`. Detectors give you recall. The LLM gives you precision good enough that confirmed findings can drive direct developer notifications without a human triage step.
 
 Two ways to run it:
 
@@ -96,6 +96,11 @@ vllm serve google/gemma-4-E4B-it \
     --max-model-len 131072 --max-num-seqs 8 \
     --host 127.0.0.1 --port 8000
 ```
+
+On a 40 GiB GPU, serve Qwen4-35B-A3B instead. It finds more credentials on
+the [holdout comparison](internal/integration/testdata/QWEN4-2026-12-08.md),
+and it needs a vLLM nightly and some tuning to fit. See
+[docs/deployment.md](docs/deployment.md#qwen4-35b-a3b-on-a-40-gib-gpu).
 
 Copy the example config:
 

@@ -6,7 +6,9 @@ fabricated evaluation data. The fixtures are submitted as diff text;
 the programs and commands inside them are never executed.
 
 The [baseline](BASELINE.md) and [improvement measurement](IMPROVEMENTS.md)
-record measured successes and remaining failures.
+record measured successes and remaining failures. The
+[Qwen4 comparison](QWEN4-2026-12-08.md) records the backend change from
+Gemma 4 26B-A4B to Qwen4-35B-A3B.
 
 ## Coverage
 
