@@ -5,6 +5,10 @@ GO_LDFLAGS = -X github.com/juanfont/atalaia.Version=$(VERSION)
 # Verify upstream release notes before changing.
 TRUFFLEHOG_VERSION ?= 3.90.1
 KINGFISHER_VERSION ?= 2.22.0
+# SHA-256 of the v$(KINGFISHER_VERSION) release archives, from the
+# GitHub release asset digests. Update with the version.
+KINGFISHER_SHA256_linux-x64   = a2cbdddbff5d5e779ede609af477ddc517632f7cbc8dd9269b4bb4475f60e0f0
+KINGFISHER_SHA256_linux-arm64 = a1f9fc8adeac15dfda9925f92335eba1844a74b7cf4200c07c4d758fd1284d66
 
 PREFIX ?= /usr/local
 
@@ -69,10 +73,26 @@ install-trufflehog:
 	curl -sSfL https://raw.githubusercontent.com/trufflesecurity/trufflehog/main/scripts/install.sh \
 		| sh -s -- -b $(PREFIX)/bin v$(TRUFFLEHOG_VERSION)
 
-# Kingfisher ships per-target binaries from its GitHub releases.
+# Kingfisher ships per-target archives from its GitHub releases. Its
+# install script moved, so fetch the pinned archive and check its digest.
 install-kingfisher:
-	curl -sSfL https://raw.githubusercontent.com/mongodb/kingfisher/main/scripts/install.sh \
-		| sh -s -- -b $(PREFIX)/bin v$(KINGFISHER_VERSION)
+	@set -eu; \
+	case "$$(uname -s)-$$(uname -m)" in \
+		Linux-x86_64) kf=linux-x64 ;; \
+		Linux-aarch64|Linux-arm64) kf=linux-arm64 ;; \
+		*) echo "install-kingfisher: unsupported platform $$(uname -s)-$$(uname -m)"; exit 1 ;; \
+	esac; \
+	case "$$kf" in \
+		linux-x64) sum=$(KINGFISHER_SHA256_linux-x64) ;; \
+		linux-arm64) sum=$(KINGFISHER_SHA256_linux-arm64) ;; \
+	esac; \
+	tmp=$$(mktemp -d); trap 'rm -rf "$$tmp"' EXIT; \
+	curl -sSfL -o "$$tmp/kf.tgz" \
+		"https://github.com/mongodb/kingfisher/releases/download/v$(KINGFISHER_VERSION)/kingfisher-$$kf.tgz"; \
+	echo "$$sum  $$tmp/kf.tgz" | sha256sum -c --quiet; \
+	tar -xzf "$$tmp/kf.tgz" -C "$$tmp" kingfisher; \
+	install -d $(PREFIX)/bin; \
+	install -m 0755 "$$tmp/kingfisher" $(PREFIX)/bin/kingfisher
 
 clean:
 	rm -f atalaia
