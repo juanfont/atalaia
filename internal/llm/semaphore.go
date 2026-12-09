@@ -28,6 +28,9 @@ type semWaiter struct {
 //     any queued /check caller so tree scans never starve pushes.
 //   - TryAcquire (best effort): deep read. Never queues; takes a slot
 //     only while no Acquire or AcquireLow caller is waiting.
+//   - AcquireIdle (lowest): history sweeps. Waits without counting
+//     against queue_max, and gets a slot only when no Acquire,
+//     AcquireLow or TryAcquire caller is waiting for one.
 //
 // Size N is set by llm.max_inflight. queueMax caps total depth
 // (running + waiting) per llm.queue_max.
@@ -38,7 +41,11 @@ type Semaphore struct {
 	inflight    int
 	highWaiters []*semWaiter
 	lowWaiters  []*semWaiter
-	tryNotify   chan struct{}
+	idleWaiters []*semWaiter
+	// tryWaiting counts TryAcquire callers waiting for a slot; idle
+	// waiters stand aside for them.
+	tryWaiting int
+	tryNotify  chan struct{}
 }
 
 func NewSemaphore(maxInflight, queueMax int) *Semaphore {
@@ -143,19 +150,77 @@ func (s *Semaphore) TryAcquire(ctx context.Context, wait time.Duration) bool {
 			s.tryNotify = make(chan struct{})
 		}
 		ch := s.tryNotify
+		s.tryWaiting++
 		s.mu.Unlock()
 
 		if timer == nil {
 			timer = time.NewTimer(wait)
 		}
+		woke := false
 		select {
 		case <-ch:
+			woke = true
 		case <-timer.C:
-			return false
 		case <-ctx.Done():
+		}
+		s.mu.Lock()
+		s.tryWaiting--
+		if !woke {
+			// Giving up may leave a free slot an idle waiter stood
+			// aside for.
+			s.grantIdleLocked()
+			s.mu.Unlock()
 			return false
 		}
+		s.mu.Unlock()
 	}
+}
+
+// AcquireIdle reserves a slot at the lowest priority (history sweeps).
+// It never fails for a full queue and is not counted in queue depth
+// while waiting. Pair with Release.
+func (s *Semaphore) AcquireIdle(ctx context.Context) error {
+	s.mu.Lock()
+	w := &semWaiter{ch: make(chan struct{})}
+	s.idleWaiters = append(s.idleWaiters, w)
+	s.grantIdleLocked()
+	s.mu.Unlock()
+
+	select {
+	case <-w.ch:
+		return nil
+	case <-ctx.Done():
+		s.mu.Lock()
+		if w.granted {
+			s.releaseLocked()
+		} else {
+			s.idleWaiters = removeWaiter(s.idleWaiters, w)
+		}
+		s.mu.Unlock()
+		return ctx.Err()
+	}
+}
+
+// grantIdleLocked hands a free slot to the first idle waiter when no
+// one of higher priority wants it.
+func (s *Semaphore) grantIdleLocked() {
+	if len(s.idleWaiters) == 0 || s.inflight >= s.maxInflight ||
+		len(s.highWaiters) > 0 || len(s.lowWaiters) > 0 || s.tryWaiting > 0 {
+		return
+	}
+	w := s.idleWaiters[0]
+	s.idleWaiters = s.idleWaiters[1:]
+	s.inflight++
+	w.granted = true
+	metrics.LLMQueueDepth.Inc()
+	metrics.LLMInflight.Inc()
+	close(w.ch)
+}
+
+func (s *Semaphore) idleWaitingCount() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.idleWaiters)
 }
 
 func (s *Semaphore) Release() {
@@ -186,6 +251,7 @@ func (s *Semaphore) releaseLocked() {
 		return
 	}
 	s.notifyTryWaitersLocked()
+	s.grantIdleLocked()
 }
 
 func (s *Semaphore) notifyTryWaitersLocked() {
