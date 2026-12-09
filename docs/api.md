@@ -1,7 +1,7 @@
 # Atalaia API
 
 The contract callers integrate against. Everything Atalaia exposes is
-HTTP. There are four endpoints. The interesting one is `POST /check`.
+HTTP. The interesting endpoint is `POST /check`.
 
 Go consumers can skip the schema-redefining step: the wire types live
 in [`github.com/juanfont/atalaia/apitypes`](../apitypes), a
@@ -14,6 +14,9 @@ into `apitypes.CheckResponse` directly.
 |---|---|---|
 | POST | `/check` | Adjudicate a unified diff. Returns verdicts + stats. |
 | POST | `/scan/tree` | Scan uploaded repository files in native directory mode (opt-in via `server.tree.dir`). Returns the same `CheckResponse` shape without `discoveries`. |
+| POST | `/sweeps` | Upload a git bundle to scan the repository's whole history in the background (opt-in via `server.sweeps.enabled`). Returns a job ID. |
+| GET | `/sweeps/{id}` | A sweep's status, and its verdicts once done. |
+| DELETE | `/sweeps/{id}` | Cancel a running sweep or discard a finished one. |
 | GET | `/healthz` | Liveness probe. Always 200 if the process is up. |
 | GET | `/readyz` | Readiness probe. Probes the LLM, returns 200/503. |
 | GET | `/version` | Atalaia, detector, LLM-model versions. |
@@ -512,6 +515,131 @@ Limits and validation:
 ### Response
 
 Same `apitypes.CheckResponse` JSON shape as `/check`, without `discoveries[]` or `stats.deep_scan`. Each verdict's `file` is the repository path and `line` is its 1-based line number (first line for multi-line keys).
+
+## History sweeps (`/sweeps`)
+
+Opt-in scanning of a repository's whole history, for a one-time sweep
+when a repository is brought under Atalaia and for periodic re-sweeps
+as rules and models improve. `/check` covers new pushes; a sweep covers
+everything before them. Enabled with `server.sweeps.enabled`; see
+[deployment](deployment.md#history-sweeps-sweeps) for the volume it
+needs.
+
+Only clients with `sweeps: true` may call these endpoints (403
+otherwise). A sweep is visible only to the client that created it:
+another client gets 404, the same as for an unknown ID.
+
+### POST /sweeps
+
+Body: a git bundle of the whole repository, `Content-Type:
+application/x-git-bundle` (415 otherwise).
+
+```bash
+git -C repo bundle create - --all |
+  curl -sS --data-binary @- \
+    -H 'Content-Type: application/x-git-bundle' \
+    -H "Authorization: Bearer $ATALAIA_CLIENT_PORTAL_TOKEN" \
+    https://atalaia.internal/sweeps
+```
+
+```json
+{"sweep_id": "9f2c0e7d4a1b3c5e8f6a2d4b7c9e1f30", "status": "queued", "progress": {"commits_total": 0, "commits_done": 0, "findings": 0}}
+```
+
+| Status | When |
+|---|---|
+| 202 | Queued. Poll `GET /sweeps/{id}`. |
+| 400 | Not a bundle, or a partial bundle (create it with `--all`, from a full clone: a shallow clone has no full history). |
+| 413 | Over `server.sweeps.max_bundle_bytes` (default 4 GiB). |
+| 415 | Wrong `Content-Type`. |
+| 503 | `server.sweeps.queue_max` sweeps already waiting, or not enough room on the sweep volume. Has `Retry-After: 60`. |
+
+### GET /sweeps/{id}
+
+Poll every 30 seconds or so. `status` is `queued`, `running`, `done`,
+`failed` or `canceled`. `progress` counts commits scanned for secrets;
+it reaches `commits_total` before the model review finishes.
+
+When `done`:
+
+```json
+{
+  "sweep_id": "9f2c0e7d4a1b3c5e8f6a2d4b7c9e1f30",
+  "status": "done",
+  "progress": {"commits_total": 1840, "commits_done": 1840, "findings": 2},
+  "verdicts": [
+    {
+      "id": "3b6f0c1d9a24",
+      "file": "config/database.yml",
+      "line": 12,
+      "match_preview": "pos...@db.internal.example",
+      "verdict": "confirmed",
+      "confidence": 0.93,
+      "reason": "Production database URL with an inline password.",
+      "detections": [{"detector_type": "trufflehog", "detector_name": "Postgres", "rule": "Postgres", "verified": false}],
+      "fingerprint": "v1:4ad2...",
+      "commit": "5d1e2c4f8a9b0c3d6e7f1a2b4c5d6e8f9a0b1c2d",
+      "committed_at": "2023-04-18T09:12:44Z",
+      "in_head": false
+    }
+  ],
+  "stats": {"commits_walked": 1840, "commits_skipped": 3, "merges": 211, "refs_used": 42, "refs_skipped": 0, "unlocated": 0, "findings": 2, "reviewed": 2, "unreviewed": 0, "llm_calls": 2, "llm_ms": 4120, "truncated": false}
+}
+```
+
+Each verdict is one secret, reported once, at the commit that first
+added it, whatever later commits copied or moved it. The fields of a
+`/check` verdict apply, plus:
+
+- `commit`, `committed_at`: the introducing commit and its committer
+  time.
+- `in_head`: `true` when the value is still in the bundle's `HEAD`
+  tree (delete it, then rotate), `false` when it is only in history
+  (rotate, and rewrite history if it must go). Absent when unknown: the
+  bundle had no `HEAD`, or a `HEAD` file was too large to search
+  (`stats.head_incomplete`).
+- `verdict` is `unreviewed` when the model did not judge it: its call
+  failed after retries, its commit's diff was unavailable, or it came
+  after `server.sweeps.max_findings` (`stats.truncated`). Treat as
+  confirmed until reviewed.
+- `fingerprint` only for clients with `fingerprints: true`. It matches
+  the `/check` fingerprint of the same value, so a portal can match
+  sweeps against each other and against pushes.
+
+`stats` also reports what was not covered:
+
+- `commits_skipped`: commits over `server.sweeps.max_commit_diff_bytes`
+  (vendored or generated dumps). Not scanned by detectors, though a
+  value found elsewhere is still traced back into them.
+- `unscanned_commits`: `{commit, detector}` pairs a detector failed on
+  even alone, or commits that could not be read (`detector:
+  "history"`).
+- `unlocated`: findings a detector reported that could not be tied to
+  a line any commit added. Dropped.
+
+When `failed`, `error` says why and `stats` holds what was counted.
+A sweep fails past `server.sweeps.max_commits`, after
+`server.sweeps.max_runtime` (default 24h), or when the model stays
+unreachable for `server.sweeps.llm_outage_max` (default 30m).
+
+Results are kept for 10 minutes after the first `GET` that sees the
+sweep finished, and never more than 24 hours. Sweeps live in memory: after
+an Atalaia restart `GET` returns 404 and the sweep must be submitted
+again.
+
+### DELETE /sweeps/{id}
+
+204 on success. A running sweep stops and its repository data is
+deleted; a finished one is discarded.
+
+### What sweeps cost
+
+Detectors run over every commit's added lines, in batches. The model
+reviews only one finding per distinct secret, with the introducing
+commit's diff as context, and only while no `/check` or `/scan/tree`
+request is waiting for it, one call at a time. A push check waits at
+most for one sweep call already running, and sweep prompts are capped
+by `server.sweeps.max_prompt_tokens` to keep that short.
 
 ## GET /healthz
 

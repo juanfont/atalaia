@@ -78,6 +78,71 @@ server:
 - **`server.tree.detect_timeout` (default 60s)** bounds each detector per tree. A 2,000-file, 10 MiB tree took gitleaks 7.6s with the aggressive rules on 16 idle cores, and trufflehog 2.3s. The 10s `detectors.parallel_timeout` sized for diffs would cut it close on a busy host.
 - **`server.write_timeout` covers the whole request**, LLM included. A tree with many findings runs one model batch at a time, behind every `/check`. Raise `write_timeout` if trees routinely come back as broken connections.
 
+### History sweeps (`/sweeps`)
+
+Off by default. A sweep holds a whole repository, packed, on disk for
+as long as it runs: too big for memory. Atalaia deletes each job's
+directory when the job ends, and wipes the sweep directory at startup.
+What it cannot do is erase deleted blocks, or protect data left behind
+by a power cut. So put the sweep directory on a dedicated disk,
+encrypted with a fresh random key at every boot, the way encrypted
+swap is set up: nothing written there can be read after a reboot.
+
+```
+# /etc/crypttab
+atalaia-sweeps  /dev/disk/by-id/<sweep-disk>  /dev/urandom  plain,cipher=aes-xts-plain64,size=512,tmp=ext4
+
+# /etc/fstab
+/dev/mapper/atalaia-sweeps  /var/lib/atalaia/sweeps  ext4  defaults,nodev,nosuid,noexec  0  2
+
+# /etc/tmpfiles.d/atalaia-sweeps.conf: the volume is formatted at every
+# boot, so its root comes back owned by root.
+z /var/lib/atalaia/sweeps 0700 atalaia atalaia -
+```
+
+```ini
+# additions to [Unit] in atalaia.service
+RequiresMountsFor=/var/lib/atalaia/sweeps
+```
+
+```yaml
+server:
+  sweeps:
+    enabled: true
+    dir: /var/lib/atalaia/sweeps
+  clients:
+    - name: portal              # ATALAIA_CLIENT_PORTAL_TOKEN
+      fingerprints: true
+      sweeps: true
+```
+
+- **The crypttab line follows `crypttab(5)`**: `plain` with a key from
+  `/dev/urandom` and `tmp=ext4` formats a new ext4 filesystem on every
+  boot; `size=512` makes AES-XTS use AES-256. It has not yet been
+  tried on the production host. After the first boot with it, check
+  `lsblk -f` shows `atalaia-sweeps` as `crypt` with ext4 on it,
+  mounted at `/var/lib/atalaia/sweeps`, mode 0700, owned by atalaia.
+- **Atalaia checks the directory at startup**: it must exist, be owned
+  by the service user and be mode 0700, or Atalaia refuses to start.
+  It cannot check encryption; that is this setup's job.
+  `ReadWritePaths=/var/lib/atalaia` in the unit above already covers it.
+- **Size the disk for the queue.** At most `max_running + queue_max`
+  bundles are on the volume at once (default 3), each up to
+  `max_bundle_bytes` (default 4 GiB), and a running job's index is
+  about the size of its bundle. Atalaia refuses an upload with 503
+  unless the volume has room for it on top of uploads in flight and
+  queued jobs, plus `min_free_bytes` (default 10 GiB). 50 GB covers the
+  defaults.
+- **Measured sizes**: see the table in
+  [the sweep design](superpowers/specs/2026-12-09-history-sweep-design.md#storage).
+- **Sweeps use the model only when nothing else wants it**, one call at
+  a time, so `/check` keeps its latency. A large history can still take
+  hours. `server.sweeps.max_runtime` (default 24h) bounds it.
+- **The bundle must be complete**: `git bundle create - --all` from a
+  full clone. CI clones are shallow by default (`GIT_DEPTH`); set
+  `GIT_DEPTH: 0` for a sweep job. A bundle with prerequisite commits
+  is refused.
+
 ### Kingfisher
 
 Optional third detector (`detectors.enabled: [..., kingfisher]`), written

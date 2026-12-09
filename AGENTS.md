@@ -146,6 +146,28 @@ Everything is in-memory for the lifetime of one request. Audit logging
 is opt-in (`observability.audit.enabled`) and writes redacted previews
 unless `observability.audit.reveal_matches: true`.
 
+One scoped exception: a history sweep (`/sweeps`, opt-in) keeps the
+uploaded bundle and its packfile index under `server.sweeps.dir` for
+the life of its job, because repositories don't fit in memory. The job
+directory is deleted when the job ends in any state, and the whole
+sweep directory is wiped at startup. Jobs and their results live in
+memory only. The directory is meant to be a throwaway encrypted
+volume.
+
+### History sweeps
+
+`POST /sweeps` takes a git bundle and queues a background job
+(`internal/sweeps`). `internal/history` indexes the packfile with
+go-git into object storage under the job directory (never a working
+`.git`, never `git` the binary) and builds each commit's added lines
+against its first parent in linear time. Detectors run over batches of
+commit diffs; findings are tied to a structured added line, merged per
+value across history, and traced back to the first commit that added
+the value. The model reviews one finding per value through
+`Adjudicator.AdjudicateSweep`, which takes the LLM slot at idle
+priority, one call at a time, behind `/check`, `/scan/tree` and deep
+reads.
+
 ## Code layout
 
 - [cmd/atalaia/](cmd/atalaia/), `main` (zerolog setup, honors
@@ -179,6 +201,13 @@ unless `observability.audit.reveal_matches: true`.
 - [internal/detector](internal/detector/), `Detector` interface +
   gitleaks/trufflehog/kingfisher adapters + unified-diff walker +
   dedup + `FindingID` helper + `BuildEnabled` factory.
+- [internal/history](internal/history/), git bundle reading (go-git
+  packfile index, no `git` binary), commit walk, linear added-line
+  diffs, HEAD search. Knows nothing about HTTP or detectors.
+- [internal/sweeps](internal/sweeps/), history sweeps: batched
+  detection over commits, cross-history de-duplication, the
+  introducing-commit search (Aho-Corasick), `Run`, and the job
+  `Manager` (queue, reservations, lifetimes, sweep directory).
 - [internal/llm](internal/llm/), chat-completions client, `Adjudicator`
   (single-call vs per-finding mode), semaphore (with metrics
   side-effects), short-circuits, prompt loader, response parser.

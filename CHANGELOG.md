@@ -4,6 +4,26 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versioning: [S
 
 ## [Unreleased]
 
+### Added
+
+- **History sweeps (`/sweeps`).** Opt-in background scans of a
+  repository's whole history from an uploaded git bundle. Each secret
+  is reported once, at the commit that introduced it, with its commit
+  date and whether it is still in `HEAD`. The model reviews findings
+  only while nothing else wants it. Off by default; clients need
+  `sweeps: true`. See docs/api.md and docs/deployment.md, which
+  describes the throwaway encrypted volume the sweep directory belongs
+  on.
+
+### Fixed
+
+- **Diff lines are read by hunk counts.** A file line starting `++ `
+  is written `+++ ` in a unified diff, and both diff parsers took it
+  for a new file header: a file's content could reassign later lines
+  to any path it named, misplacing `/check` findings, hiding them from
+  gitleaks and giving the model the wrong context. Inside a hunk that
+  still has lines to read, `+++ ` and `--- ` lines are now content.
+
 ## [0.10.3], 2026-12-09
 
 ### Fixed

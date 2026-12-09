@@ -48,6 +48,7 @@ Atalaia ships as a single Go binary next to an OpenAI-compatible model server ([
 A few notable features beyond basic diff checking:
 
 - **Tree scan mode (`POST /scan/tree`).** Opt-in multipart endpoint for scanning a repository's current files instead of synthetic diffs. Files are written to a per-request directory on a Linux `tmpfs` mount (verified via `statfs` at startup and deleted as soon as detection finishes), so `trufflehog` and `kingfisher` run in native directory mode with real paths, exact line numbers across duplicate copies of a key, and path allowlists. Tree requests share the LLM slot at lower priority than `/check` so pushes keep their latency.
+- **History sweeps (`/sweeps`).** Opt-in background scans of a repository's whole history. A caller uploads `git bundle create --all`; Atalaia walks every commit, reports each secret once at the commit that introduced it, says whether it is still in `HEAD`, and reviews findings only while no `/check` or `/scan/tree` request wants the model. Results come back by polling a job ID. Repository data sits on disk for the life of the job only; put the sweep directory on a throwaway encrypted volume.
 - **Deep read (`deep=true` / `?deep=1` on `/check`).** Optional second pass for non-gating callers like webhook watchers. The model reads added lines cold to catch credentials no detector rule matched. Every proposed value must appear verbatim in the diff (otherwise it is discarded) and passes through the same adjudication prompt before landing in `discoveries[]`. Off by default.
 - **Keyed fingerprints.** When `ATALAIA_FINGERPRINT_KEY` is configured, verdicts and discoveries carry an opaque keyed HMAC (`fingerprint`) for clients explicitly granted `fingerprints: true`. This lets a caller track the same secret across files and commits without ever storing the raw value.
 
@@ -122,6 +123,7 @@ cp config.example.yaml /etc/atalaia/atalaia.yaml
 |---|---|
 | `POST /check` | Scan a unified diff (`text/x-diff` or JSON `{"diff": "..."}`). Returns verdicts, optional discoveries, and stats. |
 | `POST /scan/tree` | Scan uploaded files (`multipart/form-data`) in native directory mode. Enabled when `server.tree.dir` is set. |
+| `POST /sweeps`, `GET`/`DELETE /sweeps/{id}` | Sweep a repository's history from an uploaded git bundle, in the background. Enabled with `server.sweeps.enabled`. |
 | `GET /healthz` | Liveness probe (always 200 while the process is running). |
 | `GET /readyz` | Readiness probe (200/503 from the cached LLM healthcheck). |
 | `GET /version` | Atalaia version, configured LLM model, and prompt template hashes. |
@@ -139,6 +141,7 @@ See [config.example.yaml](config.example.yaml) for every option:
 - **Detectors:** choose enabled scanners (`detectors.enabled`), pass custom rule files (`detectors.gitleaks.config`, `detectors.trufflehog.config`, `detectors.kingfisher.rules`), filter trufflehog detectors, or append `extra_args`.
 - **LLM:** endpoint, model, concurrency (`max_inflight`, `queue_max`), batch size (`max_findings_per_call`), context budgets, prompt profiles, and `deep_scan` settings.
 - **Tree scan:** `server.tree.dir` (must be on `tmpfs`), `server.tree.max_files` (default 2,000), and `server.tree.max_inflight` (default 1).
+- **History sweeps:** `server.sweeps.enabled`, `server.sweeps.dir` (mode 0700, wiped at startup), size and queue limits; clients need `sweeps: true`.
 - **Clients and secrets:** named callers are declared under `server.clients`, with tokens supplied strictly through `ATALAIA_CLIENT_<NAME>_TOKEN` (at least 32 bytes). Secrets (`ATALAIA_CLIENT_*_TOKEN`, `ATALAIA_FINGERPRINT_KEY`, `ATALAIA_TAILSCALE_AUTH_KEY`) are refused if placed in the YAML file.
 
 ## Deployment and TLS
