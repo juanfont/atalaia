@@ -155,3 +155,16 @@ func TestRun_TooManyCommitsFails(t *testing.T) {
 		t.Fatal("want an error past max_commits")
 	}
 }
+
+func TestRun_InHeadUnknownWhenHeadFilesSkipped(t *testing.T) {
+	repo, _ := openRepo(t, buildRepo(t, []step{
+		{Files: map[string]string{"a.txt": "SECRET_K\n"}},
+		{Files: map[string]string{"a.txt": "", "big.txt": strings.Repeat("y", 4096)}},
+	}))
+	cfg := runCfg()
+	cfg.HeadFileMax = 1024
+	fs, st := runOn(t, repo, &fakeAdj{}, cfg)
+	if len(fs) != 1 || fs[0].InHead != nil || !st.HeadIncomplete {
+		t.Fatalf("in_head = %v, incomplete = %v; want unknown", fs[0].InHead, st.HeadIncomplete)
+	}
+}

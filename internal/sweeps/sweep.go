@@ -48,6 +48,9 @@ type Stats struct {
 	LLMTime     time.Duration
 	Truncated   bool
 	HeadMissing bool
+	// HeadIncomplete: some HEAD files were too large to search, so a
+	// value not found there has in_head unknown, not false.
+	HeadIncomplete bool
 }
 
 // Progress reports commits walked, total commits and findings so far.
@@ -62,10 +65,12 @@ type Config struct {
 	// Retries and Backoff for failed model calls; defaults 2 and 2s.
 	Retries int
 	Backoff time.Duration
+	// HeadFileMax caps each HEAD file searched for in_head; default
+	// 64 MiB.
+	HeadFileMax int64
 }
 
-// headFileMax caps the HEAD files searched for in_head.
-const headFileMax = 64 << 20
+const defaultHeadFileMax = 64 << 20
 
 // Run sweeps one opened repository.
 func Run(ctx context.Context, repo *history.Repo, dets []detector.Detector, adj Adjudicator, cfg Config, progress Progress) ([]Finding, Stats, error) {
@@ -118,7 +123,7 @@ func Run(ctx context.Context, repo *history.Repo, dets []detector.Detector, adj 
 	if err := adjudicate(ctx, repo, adj, cfg, findings[:review], &st); err != nil {
 		return nil, st, err
 	}
-	if err := markInHead(repo, findings, &st); err != nil {
+	if err := markInHead(ctx, repo, cfg, findings, &st); err != nil {
 		return nil, st, err
 	}
 	st.Findings = len(findings)
@@ -192,7 +197,7 @@ func adjudicate(ctx context.Context, repo *history.Repo, adj Adjudicator, cfg Co
 	return nil
 }
 
-func markInHead(repo *history.Repo, findings []Finding, st *Stats) error {
+func markInHead(ctx context.Context, repo *history.Repo, cfg Config, findings []Finding, st *Stats) error {
 	if len(findings) == 0 {
 		return nil
 	}
@@ -200,9 +205,13 @@ func markInHead(repo *history.Repo, findings []Finding, st *Stats) error {
 	for i, f := range findings {
 		vals[i] = f.Value.Match
 	}
+	limit := cfg.HeadFileMax
+	if limit <= 0 {
+		limit = defaultHeadFileMax
+	}
 	m := newMatcher(vals)
 	present := map[string]bool{}
-	ok, err := repo.EachHeadFile(headFileMax, func(_, content string) error {
+	ok, skipped, err := repo.EachHeadFile(ctx, limit, func(content string) error {
 		m.find(content, func(v string, _ int) {
 			present[v] = true
 			m.remove(v)
@@ -216,8 +225,12 @@ func markInHead(repo *history.Repo, findings []Finding, st *Stats) error {
 		st.HeadMissing = true
 		return nil
 	}
+	st.HeadIncomplete = skipped > 0
 	for i := range findings {
 		in := present[findings[i].Value.Match]
+		if !in && st.HeadIncomplete {
+			continue
+		}
 		findings[i].InHead = &in
 	}
 	return nil
