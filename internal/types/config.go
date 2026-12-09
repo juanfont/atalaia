@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"regexp"
 	"runtime"
+	"strconv"
 	"strings"
 	"time"
 
@@ -51,6 +52,29 @@ type ServerConfig struct {
 	// Tree configures POST /scan/tree (RAM-backed directory scanning).
 	// Off when Tree.Dir is empty.
 	Tree TreeConfig
+	// Sweeps configures /sweeps, history scans of uploaded git bundles.
+	Sweeps SweepsConfig
+}
+
+// SweepsConfig controls /sweeps. Each job's repository data lives in a
+// directory under Dir for the life of the job only; Dir is meant to be a
+// throwaway encrypted volume (see docs/deployment.md).
+type SweepsConfig struct {
+	Enabled            bool
+	Dir                string
+	MaxBundleBytes     int64
+	MinFreeBytes       int64
+	MaxRunning         int
+	QueueMax           int
+	MaxCommits         int
+	MaxCommitDiffBytes int
+	MaxFindings        int
+	MaxPromptTokens    int
+	DetectTimeout      time.Duration
+	LLMOutageMax       time.Duration
+	MaxRuntime         time.Duration
+	ResultGrace        time.Duration
+	ResultTTL          time.Duration
 }
 
 // TreeConfig controls POST /scan/tree. Secrets in a tree request must
@@ -73,6 +97,8 @@ type ClientConfig struct {
 	Name         string
 	Token        string
 	Fingerprints bool
+	// Sweeps lets the client upload repositories to /sweeps.
+	Sweeps bool
 }
 
 // MinClientTokenBytes is the shortest client token accepted: 256 bits,
@@ -386,6 +412,21 @@ func setDefaults() {
 	viper.SetDefault("server.tree.max_files", 2000)
 	viper.SetDefault("server.tree.max_inflight", 1)
 	viper.SetDefault("server.tree.detect_timeout", 60*time.Second)
+	viper.SetDefault("server.sweeps.enabled", false)
+	viper.SetDefault("server.sweeps.dir", "/var/lib/atalaia/sweeps")
+	viper.SetDefault("server.sweeps.max_bundle_bytes", "4GiB")
+	viper.SetDefault("server.sweeps.min_free_bytes", "10GiB")
+	viper.SetDefault("server.sweeps.max_running", 1)
+	viper.SetDefault("server.sweeps.queue_max", 2)
+	viper.SetDefault("server.sweeps.max_commits", 50000)
+	viper.SetDefault("server.sweeps.max_commit_diff_bytes", "1MiB")
+	viper.SetDefault("server.sweeps.max_findings", 2000)
+	viper.SetDefault("server.sweeps.max_prompt_tokens", 8000)
+	viper.SetDefault("server.sweeps.detect_timeout", 60*time.Second)
+	viper.SetDefault("server.sweeps.llm_outage_max", 30*time.Minute)
+	viper.SetDefault("server.sweeps.max_runtime", 24*time.Hour)
+	viper.SetDefault("server.sweeps.result_grace", 10*time.Minute)
+	viper.SetDefault("server.sweeps.result_ttl", 24*time.Hour)
 
 	// detectors
 	viper.SetDefault("detectors.enabled", []string{"gitleaks", "trufflehog"})
@@ -461,6 +502,11 @@ func GetConfig() (*Config, error) {
 		return nil, err
 	}
 	cfg.Server.Clients = clients
+	sweeps, err := readSweepsConfig()
+	if err != nil {
+		return nil, err
+	}
+	cfg.Server.Sweeps = sweeps
 
 	zerolog.SetGlobalLevel(cfg.Log.Level)
 
@@ -471,6 +517,57 @@ func GetConfig() (*Config, error) {
 		log.Warn().Msgf("server.auth_token is %d bytes, under the %d a client token needs; replace it with a named client under server.clients", n, MinClientTokenBytes)
 	}
 	return cfg, nil
+}
+
+func readSweepsConfig() (SweepsConfig, error) {
+	s := SweepsConfig{
+		Enabled:         viper.GetBool("server.sweeps.enabled"),
+		Dir:             strings.TrimSpace(viper.GetString("server.sweeps.dir")),
+		MaxRunning:      viper.GetInt("server.sweeps.max_running"),
+		QueueMax:        viper.GetInt("server.sweeps.queue_max"),
+		MaxCommits:      viper.GetInt("server.sweeps.max_commits"),
+		MaxFindings:     viper.GetInt("server.sweeps.max_findings"),
+		MaxPromptTokens: viper.GetInt("server.sweeps.max_prompt_tokens"),
+		DetectTimeout:   viper.GetDuration("server.sweeps.detect_timeout"),
+		LLMOutageMax:    viper.GetDuration("server.sweeps.llm_outage_max"),
+		MaxRuntime:      viper.GetDuration("server.sweeps.max_runtime"),
+		ResultGrace:     viper.GetDuration("server.sweeps.result_grace"),
+		ResultTTL:       viper.GetDuration("server.sweeps.result_ttl"),
+	}
+	var err error
+	if s.MaxBundleBytes, err = byteSize("server.sweeps.max_bundle_bytes"); err != nil {
+		return s, err
+	}
+	if s.MinFreeBytes, err = byteSize("server.sweeps.min_free_bytes"); err != nil {
+		return s, err
+	}
+	n, err := byteSize("server.sweeps.max_commit_diff_bytes")
+	if err != nil {
+		return s, err
+	}
+	s.MaxCommitDiffBytes = int(n)
+	return s, nil
+}
+
+// byteSize reads a size as an integer byte count or with a KiB, MiB,
+// GiB or TiB suffix.
+func byteSize(key string) (int64, error) {
+	raw := strings.TrimSpace(viper.GetString(key))
+	mult := int64(1)
+	for _, u := range []struct {
+		suffix string
+		mult   int64
+	}{{"KiB", 1 << 10}, {"MiB", 1 << 20}, {"GiB", 1 << 30}, {"TiB", 1 << 40}} {
+		if strings.HasSuffix(raw, u.suffix) {
+			raw, mult = strings.TrimSpace(strings.TrimSuffix(raw, u.suffix)), u.mult
+			break
+		}
+	}
+	n, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil {
+		return 0, fmt.Errorf("%s: want a byte count such as 1048576 or 1MiB", key)
+	}
+	return n * mult, nil
 }
 
 func readServerConfig() ServerConfig {
@@ -498,11 +595,12 @@ func readClients() ([]ClientConfig, error) {
 	var declared []struct {
 		Name         string `mapstructure:"name"`
 		Fingerprints bool   `mapstructure:"fingerprints"`
+		Sweeps       bool   `mapstructure:"sweeps"`
 	}
 	if err := viper.UnmarshalKey("server.clients", &declared); err != nil {
 		// The decoder's error quotes the offending value, which may be a
 		// pasted token: say what is expected instead.
-		return nil, errors.New("server.clients: each entry takes name, a string, and fingerprints, true or false")
+		return nil, errors.New("server.clients: each entry takes name, a string, and fingerprints and sweeps, true or false")
 	}
 	var out []ClientConfig
 	for _, d := range declared {
@@ -510,6 +608,7 @@ func readClients() ([]ClientConfig, error) {
 			Name:         d.Name,
 			Token:        strings.TrimSpace(os.Getenv(ClientTokenEnv(d.Name))),
 			Fingerprints: d.Fingerprints,
+			Sweeps:       d.Sweeps,
 		})
 	}
 	return out, nil
@@ -675,6 +774,33 @@ func validateConfig(cfg *Config) error {
 			errs = append(errs, "server.tree.detect_timeout must be > 0")
 		}
 	}
+	if s := cfg.Server.Sweeps; s.Enabled {
+		if strings.TrimSpace(s.Dir) == "" {
+			errs = append(errs, "server.sweeps.dir is required when sweeps are enabled")
+		}
+		for _, c := range []struct {
+			name string
+			ok   bool
+		}{
+			{"server.sweeps.max_bundle_bytes must be > 0", s.MaxBundleBytes > 0},
+			{"server.sweeps.min_free_bytes must be >= 0", s.MinFreeBytes >= 0},
+			{"server.sweeps.max_running must be >= 1", s.MaxRunning >= 1},
+			{"server.sweeps.queue_max must be >= 0", s.QueueMax >= 0},
+			{"server.sweeps.max_commits must be >= 1", s.MaxCommits >= 1},
+			{"server.sweeps.max_commit_diff_bytes must be > 0", s.MaxCommitDiffBytes > 0},
+			{"server.sweeps.max_findings must be >= 1", s.MaxFindings >= 1},
+			{"server.sweeps.max_prompt_tokens must be >= 1", s.MaxPromptTokens >= 1},
+			{"server.sweeps.detect_timeout must be > 0", s.DetectTimeout > 0},
+			{"server.sweeps.llm_outage_max must be > 0", s.LLMOutageMax > 0},
+			{"server.sweeps.max_runtime must be > 0", s.MaxRuntime > 0},
+			{"server.sweeps.result_grace must be > 0", s.ResultGrace > 0},
+			{"server.sweeps.result_ttl must be > 0", s.ResultTTL > 0},
+		} {
+			if !c.ok {
+				errs = append(errs, c.name)
+			}
+		}
+	}
 	if cfg.LLM.Endpoint == "" {
 		errs = append(errs, "llm.endpoint is required")
 	}
@@ -801,8 +927,8 @@ func ValidateAuthKeyNotInFile(path string) error {
 	// pasted token.
 	for i, c := range shape.Server.Clients {
 		for key := range c {
-			if key != "name" && key != "fingerprints" {
-				return fmt.Errorf("server.clients[%d]: unexpected key; a client takes only name and fingerprints, and its token comes from the environment (%s), not from %q", i, clientTokenEnvFor(c["name"]), path)
+			if key != "name" && key != "fingerprints" && key != "sweeps" {
+				return fmt.Errorf("server.clients[%d]: unexpected key; a client takes only name, fingerprints and sweeps, and its token comes from the environment (%s), not from %q", i, clientTokenEnvFor(c["name"]), path)
 			}
 		}
 	}

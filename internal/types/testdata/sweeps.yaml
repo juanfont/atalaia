@@ -1,0 +1,18 @@
+server:
+  listen: "127.0.0.1:8080"
+  sweeps:
+    enabled: true
+    dir: /var/lib/atalaia/sweeps
+    max_bundle_bytes: 512MiB
+    min_free_bytes: 1073741824
+  clients:
+    - name: portal
+      fingerprints: true
+      sweeps: true
+
+detectors:
+  enabled: [gitleaks]
+
+llm:
+  endpoint: "http://127.0.0.1:8000/v1"
+  model: "m"

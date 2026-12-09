@@ -26,6 +26,9 @@ server:
   #   - name: panopticon          # ATALAIA_CLIENT_PANOPTICON_TOKEN
   #     fingerprints: true
   #   - name: gitlab-watcher      # ATALAIA_CLIENT_GITLAB_WATCHER_TOKEN
+  #   - name: portal              # ATALAIA_CLIENT_PORTAL_TOKEN
+  #     fingerprints: true
+  #     sweeps: true              # may upload repositories to /sweeps
   # tree configures POST /scan/tree (multipart upload of repository files
   # scanned in native directory mode). Off when dir is empty. dir must sit
   # on tmpfs (e.g. systemd TemporaryFileSystem=/run/atalaia-tree:mode=0700,size=64M);
@@ -36,6 +39,27 @@ server:
     max_files: 2000               # max file parts per request (413 past this)
     max_inflight: 1               # max concurrent /scan/tree requests
     detect_timeout: 60s           # per-detector limit for one tree; detectors.parallel_timeout is sized for diffs
+  # sweeps configures /sweeps: a client uploads `git bundle create --all`,
+  # atalaia scans every commit in the background and reports each secret
+  # once, at the commit that introduced it. Each job's repository data sits
+  # under dir for the life of the job only. Put dir on a throwaway encrypted
+  # volume (random key at every boot); see docs/deployment.md.
+  # sweeps:
+  #   enabled: false
+  #   dir: /var/lib/atalaia/sweeps  # owned by atalaia, mode 0700; wiped at startup
+  #   max_bundle_bytes: 4GiB        # 413 past this
+  #   min_free_bytes: 10GiB         # 503 unless 2 x max_bundle_bytes + this is free
+  #   max_running: 1
+  #   queue_max: 2                  # 503 past this
+  #   max_commits: 50000            # the job fails past this
+  #   max_commit_diff_bytes: 1MiB   # bigger commits are skipped for detection and counted
+  #   max_findings: 2000            # the rest are returned unreviewed
+  #   max_prompt_tokens: 8000       # per model call, so a push check never waits long
+  #   detect_timeout: 60s           # per detector batch
+  #   llm_outage_max: 30m           # the job fails if the model stays unreachable this long
+  #   max_runtime: 24h
+  #   result_grace: 10m             # results kept this long after the first fetch
+  #   result_ttl: 24h               # and never longer than this
 
 detectors:
   enabled: [gitleaks, trufflehog]   # add "kingfisher" when installed

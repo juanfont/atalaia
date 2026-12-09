@@ -735,3 +735,89 @@ func TestValidateConfig_KingfisherTmpDirMustBeTmpfs(t *testing.T) {
 		t.Errorf("/dev/shm must pass, got %v", err)
 	}
 }
+
+func TestSweepsDefaults(t *testing.T) {
+	resetViper()
+	if err := ReadViperConfig("testdata/minimal.yaml", true); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := GetConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := cfg.Server.Sweeps
+	want := SweepsConfig{
+		Enabled: false, Dir: "/var/lib/atalaia/sweeps",
+		MaxBundleBytes: 4 << 30, MinFreeBytes: 10 << 30,
+		MaxRunning: 1, QueueMax: 2, MaxCommits: 50000, MaxCommitDiffBytes: 1 << 20,
+		MaxFindings: 2000, MaxPromptTokens: 8000,
+		DetectTimeout: 60 * time.Second, LLMOutageMax: 30 * time.Minute, MaxRuntime: 24 * time.Hour,
+		ResultGrace: 10 * time.Minute, ResultTTL: 24 * time.Hour,
+	}
+	if s != want {
+		t.Fatalf("defaults = %+v\nwant       %+v", s, want)
+	}
+}
+
+func TestSweepsSizesAndClientFlag(t *testing.T) {
+	cfg, err := loadClients(t, "testdata/sweeps.yaml", map[string]string{
+		"ATALAIA_CLIENT_PORTAL_TOKEN": "portal-token-0123456789abcdefghijk",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Server.Sweeps.MaxBundleBytes != 512<<20 || cfg.Server.Sweeps.MinFreeBytes != 1<<30 || !cfg.Server.Sweeps.Enabled {
+		t.Fatalf("sweeps = %+v", cfg.Server.Sweeps)
+	}
+	if len(cfg.Server.Clients) != 1 || !cfg.Server.Clients[0].Sweeps || !cfg.Server.Clients[0].Fingerprints {
+		t.Fatalf("clients = %+v", cfg.Server.Clients)
+	}
+}
+
+func TestSweepsValidation(t *testing.T) {
+	resetViper()
+	if err := ReadViperConfig("testdata/minimal.yaml", true); err != nil {
+		t.Fatal(err)
+	}
+	base, err := GetConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, mut := range map[string]func(*SweepsConfig){
+		"server.sweeps.dir":                   func(s *SweepsConfig) { s.Dir = "" },
+		"server.sweeps.max_running":           func(s *SweepsConfig) { s.MaxRunning = 0 },
+		"server.sweeps.queue_max":             func(s *SweepsConfig) { s.QueueMax = -1 },
+		"server.sweeps.max_bundle_bytes":      func(s *SweepsConfig) { s.MaxBundleBytes = 0 },
+		"server.sweeps.min_free_bytes":        func(s *SweepsConfig) { s.MinFreeBytes = -1 },
+		"server.sweeps.max_commits":           func(s *SweepsConfig) { s.MaxCommits = 0 },
+		"server.sweeps.max_commit_diff_bytes": func(s *SweepsConfig) { s.MaxCommitDiffBytes = 0 },
+		"server.sweeps.max_findings":          func(s *SweepsConfig) { s.MaxFindings = 0 },
+		"server.sweeps.max_prompt_tokens":     func(s *SweepsConfig) { s.MaxPromptTokens = 0 },
+		"server.sweeps.detect_timeout":        func(s *SweepsConfig) { s.DetectTimeout = 0 },
+		"server.sweeps.llm_outage_max":        func(s *SweepsConfig) { s.LLMOutageMax = 0 },
+		"server.sweeps.max_runtime":           func(s *SweepsConfig) { s.MaxRuntime = 0 },
+		"server.sweeps.result_grace":          func(s *SweepsConfig) { s.ResultGrace = 0 },
+		"server.sweeps.result_ttl":            func(s *SweepsConfig) { s.ResultTTL = 0 },
+	} {
+		cfg := *base
+		cfg.Server.Sweeps.Enabled = true
+		mut(&cfg.Server.Sweeps)
+		if err := validateConfig(&cfg); err == nil || !strings.Contains(err.Error(), name) {
+			t.Errorf("%s: err = %v", name, err)
+		}
+		cfg.Server.Sweeps.Enabled = false
+		if err := validateConfig(&cfg); err != nil && strings.Contains(err.Error(), "server.sweeps") {
+			t.Errorf("%s with sweeps off: %v", name, err)
+		}
+	}
+}
+
+func TestValidateAuthKeyNotInFile_AllowsSweeps(t *testing.T) {
+	if err := ValidateAuthKeyNotInFile("testdata/sweeps.yaml"); err != nil {
+		t.Fatalf("sweeps flag refused: %v", err)
+	}
+	err := ValidateAuthKeyNotInFile("testdata/client-unknown-key.yaml")
+	if err == nil || !strings.Contains(err.Error(), "sweeps") {
+		t.Fatalf("refusal should list sweeps among allowed keys, got %v", err)
+	}
+}
