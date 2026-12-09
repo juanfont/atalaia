@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net/url"
 	"os/exec"
 	"strings"
 
@@ -184,7 +185,7 @@ func parseTrufflehogStream(r io.Reader, diff []byte) []Finding {
 		if match == "" {
 			continue
 		}
-		file, lineNum := locateInDiff(diff, match)
+		file, lineNum := locateRewritten(diff, match)
 		out = append(out, Finding{
 			DetectorType: "trufflehog",
 			DetectorName: res.DetectorName,
@@ -231,4 +232,47 @@ func (t *Trufflehog) commonArgs(source string) []string {
 		args = append(args, "--exclude-detectors", d)
 	}
 	return append(args, t.cfg.ExtraArgs...)
+}
+
+// locateRewritten places a trufflehog stdin value in the diff. trufflehog
+// does not report positions on stdin, and its value is not always text
+// from the diff: it rewrites connection URLs (adds the default port,
+// drops the path and query) and returns multi-line values whole. Try
+// the value, then its first line, then a URL's "user:password@" and its
+// password, raw and decoded. The value itself is kept as the match.
+func locateRewritten(diff []byte, raw string) (string, int) {
+	candidates := []string{raw}
+	if first, _, multi := strings.Cut(raw, "\n"); multi {
+		candidates = append(candidates, first)
+	}
+	if u, err := url.Parse(raw); err == nil && u.User != nil {
+		if pw, ok := u.User.Password(); ok && pw != "" {
+			candidates = append(candidates, u.User.String()+"@")
+			if enc, ok := userinfoPassword(raw); ok {
+				candidates = append(candidates, enc)
+			}
+			candidates = append(candidates, pw)
+		}
+	}
+	for _, c := range candidates {
+		if file, line := locateInDiff(diff, c); file != "" {
+			return file, line
+		}
+	}
+	return "", 0
+}
+
+// userinfoPassword returns a URL's password as written, percent
+// escapes included, which is how it appears in the diff.
+func userinfoPassword(raw string) (string, bool) {
+	_, rest, ok := strings.Cut(raw, "://")
+	if !ok {
+		return "", false
+	}
+	userinfo, _, ok := strings.Cut(rest, "@")
+	if !ok {
+		return "", false
+	}
+	_, pw, ok := strings.Cut(userinfo, ":")
+	return pw, ok && pw != ""
 }
