@@ -204,3 +204,37 @@ func TestDetect_SameEscapedPathKeepsAllBlocks(t *testing.T) {
 		t.Fatalf("values = %+v", vs)
 	}
 }
+
+// floodDetector reports n distinct values at a bogus path, so each needs
+// the fallback search.
+type floodDetector struct{ n int }
+
+func (floodDetector) Name() string    { return "flood" }
+func (floodDetector) InProcess() bool { return true }
+func (d floodDetector) Scan(_ context.Context, diff []byte) ([]detector.Finding, error) {
+	var out []detector.Finding
+	for i := 0; i < d.n; i++ {
+		out = append(out, detector.Finding{DetectorName: "flood", File: "bogus", Line: 1, Match: "NOPE_" + itoa(i) + "_xx"})
+	}
+	return out, nil
+}
+
+func TestDetect_FallbackSearchIsPerBatch(t *testing.T) {
+	big := strings.Repeat("filler filler filler filler\n", 30000)
+	var steps []step
+	for i := 0; i < 5; i++ {
+		steps = append(steps, step{Files: map[string]string{"f" + itoa(i) + ".txt": big + itoa(i) + "\n"}})
+	}
+	r, cs := openRepo(t, buildRepo(t, steps))
+	start := time.Now()
+	_, st, err := Detect(context.Background(), r, cs, []detector.Detector{floodDetector{n: 100000}}, cfgBig())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if el := time.Since(start); el > 5*time.Second {
+		t.Fatalf("Detect took %s with 100000 unplaceable findings per batch", el)
+	}
+	if st.Unlocated != 100000*st.Batches {
+		t.Fatalf("unlocated = %d", st.Unlocated)
+	}
+}

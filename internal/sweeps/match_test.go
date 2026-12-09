@@ -53,3 +53,27 @@ func TestMatcher_ShortValuesStayLinear(t *testing.T) {
 		t.Fatal("find is not linear in the text")
 	}
 }
+
+func TestMatcher_NestedValuesStayLinear(t *testing.T) {
+	// "a", "aa", ..., a^1500: every position ends 1500 matches, and
+	// copied output lists would hold ~1.1M entries.
+	var vals []string
+	for i := 1; i <= 1500; i++ {
+		vals = append(vals, strings.Repeat("a", i))
+	}
+	done := make(chan int)
+	go func() {
+		m := newMatcher(vals)
+		n := 0
+		m.find(strings.Repeat("a", 2<<20), func(string, int) { n++ })
+		done <- n
+	}()
+	select {
+	case n := <-done:
+		if n != 1500 {
+			t.Fatalf("hits = %d, want 1500", n)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("nested values are not linear")
+	}
+}

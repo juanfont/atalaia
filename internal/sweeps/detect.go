@@ -195,47 +195,42 @@ func scanBatch(ctx context.Context, repo *history.Repo, commits []history.Commit
 		return m, nil
 	}
 	byCommit := map[int][]detector.Finding{}
+	var unplaced []detector.Finding
 	for _, f := range findings {
-		match := strings.TrimRight(f.Match, "\n")
-		p, path, line, ok := -1, "", 0, false
+		f.Match = strings.TrimRight(f.Match, "\n")
 		if sha, fpath, split := history.SplitPath(f.File); split {
-			if pp, known := posOf[sha]; known && inBatch[pp] {
-				a, err := addsFor(pp)
+			if p, known := posOf[sha]; known && inBatch[p] {
+				a, err := addsFor(p)
 				if err != nil {
 					return nil, err
 				}
-				if line, ok = lineOf(a[fpath], match, f.Line); ok {
-					p, path = pp, fpath
+				if line, ok := lineOf(a[fpath], f.Match, f.Line); ok {
+					f.File, f.Line = fpath, line
+					byCommit[p] = append(byCommit[p], f)
+					continue
 				}
 			}
 		}
-		if !ok {
-			// The detector's path or line doesn't hold the value: take
-			// the first commit of the batch, in walk order, whose
-			// added lines do. A value no commit of the batch added was
-			// in context or removed lines, and is not this batch's.
-			for _, b := range batch {
-				a, err := addsFor(b.pos)
-				if err != nil {
-					return nil, err
-				}
-				for _, fp := range sortedPaths(a) {
-					if l, found := lineOf(a[fp], match, 0); found {
-						p, path, line, ok = b.pos, fp, l, true
-						break
-					}
-				}
-				if ok {
-					break
-				}
+		unplaced = append(unplaced, f)
+	}
+	if len(unplaced) > 0 {
+		// The detector's path or line doesn't hold these values: place
+		// each at the first commit of the batch, in walk order, whose
+		// added lines hold it, in one pass over the batch. A value no
+		// commit of the batch added was in context or removed lines.
+		where, err := placeInBatch(batch, unplaced, addsFor)
+		if err != nil {
+			return nil, err
+		}
+		for _, f := range unplaced {
+			loc, ok := where[f.Match]
+			if !ok {
+				st.Unlocated++
+				continue
 			}
+			f.File, f.Line = loc.path, loc.line
+			byCommit[loc.pos] = append(byCommit[loc.pos], f)
 		}
-		if !ok {
-			st.Unlocated++
-			continue
-		}
-		f.File, f.Line, f.Match = path, line, match
-		byCommit[p] = append(byCommit[p], f)
 	}
 	var out []flagged
 	for p, fs := range byCommit {
@@ -277,18 +272,82 @@ func byName(dets []detector.Detector, name string) detector.Detector {
 	return nil
 }
 
+type placement struct {
+	pos  int
+	path string
+	line int
+}
+
+func placeInBatch(batch []batchCommit, unplaced []detector.Finding, addsFor func(int) (map[string][]history.Block, error)) (map[string]placement, error) {
+	distinct := map[string]bool{}
+	var vals []string
+	for _, f := range unplaced {
+		if !distinct[f.Match] {
+			distinct[f.Match] = true
+			vals = append(vals, f.Match)
+		}
+	}
+	m := newMatcher(vals)
+	where := map[string]placement{}
+	for _, b := range batch {
+		if m.empty() {
+			break
+		}
+		a, err := addsFor(b.pos)
+		if err != nil {
+			return nil, err
+		}
+		for _, fp := range sortedPaths(a) {
+			for _, bl := range a[fp] {
+				var hits []string
+				lines := newLineCounter(bl.Content)
+				m.find(bl.Content, func(v string, off int) {
+					where[v] = placement{pos: b.pos, path: fp, line: bl.StartLine + lines.at(off)}
+					hits = append(hits, v)
+				})
+				for _, h := range hits {
+					m.remove(h)
+				}
+			}
+		}
+	}
+	return where, nil
+}
+
+// lineCounter turns increasing byte offsets into line indexes in one
+// pass over the text.
+type lineCounter struct {
+	text  string
+	off   int
+	lines int
+}
+
+func newLineCounter(text string) *lineCounter { return &lineCounter{text: text} }
+
+// at returns how many newlines precede off. Offsets may come in any
+// order; increasing ones cost one pass in total.
+func (c *lineCounter) at(off int) int {
+	if off < c.off {
+		c.off, c.lines = 0, 0
+	}
+	c.lines += strings.Count(c.text[c.off:off], "\n")
+	c.off = off
+	return c.lines
+}
+
 // lineOf returns the new-file line where match starts in blocks,
 // preferring the detector's own line when the match is really there.
 func lineOf(blocks []history.Block, match string, want int) (int, bool) {
 	first, found := 0, false
 	for _, b := range blocks {
+		lc := newLineCounter(b.Content)
 		off := 0
-		for {
+		for off < len(b.Content) {
 			i := strings.Index(b.Content[off:], match)
 			if i < 0 {
 				break
 			}
-			line := b.StartLine + strings.Count(b.Content[:off+i], "\n")
+			line := b.StartLine + lc.at(off+i)
 			if line == want {
 				return line, true
 			}
@@ -296,9 +355,6 @@ func lineOf(blocks []history.Block, match string, want int) (int, bool) {
 				first, found = line, true
 			}
 			off += i + 1
-			if off >= len(b.Content) {
-				break
-			}
 		}
 	}
 	return first, found

@@ -5,16 +5,20 @@ package sweeps
 // reported, whatever the values look like. Each value is reported once
 // per find call, and removed values are not reported again.
 type matcher struct {
-	next  []map[byte]int32
-	fail  []int32
-	out   [][]int32 // value indexes ending at this state (own and via fail links)
+	next []map[byte]int32
+	fail []int32
+	own  [][]int32 // value indexes ending exactly at this state
+	// dict is the nearest state on the fail chain with values of its
+	// own (0: none). Following it instead of copying output lists keeps
+	// memory linear in the values.
+	dict  []int32
 	vals  []string
 	alive []bool
 	live  int
 }
 
 func newMatcher(values []string) *matcher {
-	m := &matcher{next: []map[byte]int32{{}}, fail: []int32{0}, out: [][]int32{nil}}
+	m := &matcher{next: []map[byte]int32{{}}, fail: []int32{0}, own: [][]int32{nil}, dict: []int32{0}}
 	for _, v := range values {
 		if v == "" {
 			continue
@@ -26,17 +30,18 @@ func newMatcher(values []string) *matcher {
 				n = int32(len(m.next))
 				m.next = append(m.next, map[byte]int32{})
 				m.fail = append(m.fail, 0)
-				m.out = append(m.out, nil)
+				m.own = append(m.own, nil)
+				m.dict = append(m.dict, 0)
 				m.next[s][v[i]] = n
 			}
 			s = n
 		}
-		m.out[s] = append(m.out[s], int32(len(m.vals)))
+		m.own[s] = append(m.own[s], int32(len(m.vals)))
 		m.vals = append(m.vals, v)
 		m.alive = append(m.alive, true)
 		m.live++
 	}
-	// Breadth-first fail links; out sets inherit along them.
+	// Breadth-first fail and dictionary links.
 	queue := make([]int32, 0, len(m.next))
 	for _, n := range m.next[0] {
 		queue = append(queue, n)
@@ -56,7 +61,11 @@ func newMatcher(values []string) *matcher {
 				}
 				f = m.fail[f]
 			}
-			m.out[n] = append(m.out[n], m.out[m.fail[n]]...)
+			if f := m.fail[n]; len(m.own[f]) > 0 {
+				m.dict[n] = f
+			} else {
+				m.dict[n] = m.dict[f]
+			}
 			queue = append(queue, n)
 		}
 	}
@@ -76,12 +85,16 @@ func (m *matcher) remove(v string) {
 }
 
 // find calls hit for each live value found in text, with the byte offset
-// of its first occurrence.
+// of its first occurrence. A state whose own values and whole dictionary
+// chain are reported or removed is marked done for this call and never
+// walked again, so the work stays linear in the text plus the states.
 func (m *matcher) find(text string, hit func(value string, offset int)) {
 	if m.live == 0 {
 		return
 	}
 	seen := map[int32]bool{}
+	done := map[int32]bool{}
+	var chain []int32
 	s := int32(0)
 	for i := 0; i < len(text); i++ {
 		c := text[i]
@@ -95,11 +108,25 @@ func (m *matcher) find(text string, hit func(value string, offset int)) {
 			}
 			s = m.fail[s]
 		}
-		for _, vi := range m.out[s] {
-			if m.alive[vi] && !seen[vi] {
-				seen[vi] = true
-				hit(m.vals[vi], i+1-len(m.vals[vi]))
+		t := s
+		if len(m.own[t]) == 0 {
+			t = m.dict[t]
+		}
+		chain = chain[:0]
+		for t != 0 && !done[t] {
+			for _, vi := range m.own[t] {
+				if m.alive[vi] && !seen[vi] {
+					seen[vi] = true
+					hit(m.vals[vi], i+1-len(m.vals[vi]))
+				}
 			}
+			chain = append(chain, t)
+			t = m.dict[t]
+		}
+		// Everything on the walked chain is now reported, and the chain
+		// ends at the root or at a done state.
+		for _, x := range chain {
+			done[x] = true
 		}
 	}
 }
