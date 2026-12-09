@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"container/heap"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 
@@ -15,6 +16,11 @@ import (
 
 // ErrTooManyCommits: the bundle holds more commits than allowed.
 var ErrTooManyCommits = errors.New("bundle has more commits than server.sweeps.max_commits allows")
+
+// ErrUndiffable: go-git could not diff the commit (some malformed or
+// unusual trees, such as directory names with newlines, defeat it).
+// Callers report the commit as unscanned rather than failing.
+var ErrUndiffable = errors.New("commit cannot be diffed")
 
 // Commit is one commit in walk order. When is the committer time.
 type Commit struct {
@@ -120,22 +126,98 @@ func (b *cappedBuffer) Write(p []byte) (int, error) {
 	return b.Buffer.Write(p)
 }
 
+// blobFactor bounds the blob bytes a commit may need read and diffed:
+// a commit whose changed blobs total more than blobFactor times the
+// diff cap is skipped before anything is diffed. Diffing first and
+// capping the output would read and diff arbitrarily large blobs.
+const blobFactor = 4
+
 // Diff returns c's unified diff against its first parent (a root commit
-// against the empty tree), 3 context lines, binary files left out, and
-// every path written as "<full sha>/<path>". When the diff would exceed
-// maxBytes (maxBytes > 0), it returns skipped and no diff.
+// against the empty tree), 3 context lines, binary files and paths with
+// control characters left out, and every path written as
+// "<full sha>/<path>". It returns skipped and no diff when the diff, or
+// the blobs it needs, pass maxBytes (blobs: blobFactor times maxBytes).
 func (r *Repo) Diff(c Commit, maxBytes int) (diff []byte, skipped bool, err error) {
-	return r.diff(c, maxBytes, true)
+	return r.encode(c, maxBytes, c.Hash.String()+"/")
 }
 
-// PlainDiff is Diff with real paths and no size cap, for the model's
-// context.
-func (r *Repo) PlainDiff(c Commit) ([]byte, error) {
-	d, _, err := r.diff(c, 0, false)
-	return d, err
+// PlainDiff is Diff with real paths, for the model's context.
+func (r *Repo) PlainDiff(c Commit, maxBytes int) (diff []byte, skipped bool, err error) {
+	return r.encode(c, maxBytes, "")
 }
 
-func (r *Repo) diff(c Commit, maxBytes int, prefix bool) ([]byte, bool, error) {
+func (r *Repo) encode(c Commit, maxBytes int, prefix string) ([]byte, bool, error) {
+	patch, skipped, err := r.patch(c, maxBytes)
+	if err != nil || skipped {
+		return nil, skipped, err
+	}
+	buf := &cappedBuffer{max: maxBytes}
+	if err := fdiff.NewUnifiedEncoder(buf, 3).Encode(textPatch{patch, prefix}); err != nil {
+		if errors.Is(err, errTooBig) {
+			return nil, true, nil
+		}
+		return nil, false, err
+	}
+	return buf.Bytes(), false, nil
+}
+
+// Block is a run of added lines; StartLine is the new-file line of the
+// first.
+type Block struct {
+	StartLine int
+	Content   string
+}
+
+// FileAdds is every added block of one file in one commit.
+type FileAdds struct {
+	Path   string
+	Blocks []Block
+}
+
+// Added returns c's added lines per file, read from go-git's structured
+// diff rather than from diff text, so no file content or file name can
+// pose as a header. Same filtering and size rules as Diff.
+func (r *Repo) Added(c Commit, maxBytes int) ([]FileAdds, bool, error) {
+	patch, skipped, err := r.patch(c, maxBytes)
+	if err != nil || skipped {
+		return nil, skipped, err
+	}
+	var out []FileAdds
+	for _, fp := range patch.FilePatches() {
+		if fp.IsBinary() {
+			continue
+		}
+		_, to := fp.Files()
+		if to == nil {
+			continue
+		}
+		fa := FileAdds{Path: to.Path()}
+		line := 1
+		for _, ch := range fp.Chunks() {
+			content := ch.Content()
+			n := strings.Count(content, "\n")
+			if content != "" && !strings.HasSuffix(content, "\n") {
+				n++
+			}
+			switch ch.Type() {
+			case fdiff.Equal:
+				line += n
+			case fdiff.Add:
+				fa.Blocks = append(fa.Blocks, Block{StartLine: line, Content: strings.TrimSuffix(content, "\n")})
+				line += n
+			}
+		}
+		if len(fa.Blocks) > 0 {
+			out = append(out, fa)
+		}
+	}
+	return out, false, nil
+}
+
+// patch builds c's patch against its first parent after dropping
+// changes to paths with control characters and checking the size of
+// every blob it would have to read.
+func (r *Repo) patch(c Commit, maxBytes int) (fdiff.Patch, bool, error) {
 	obj, err := r.commit(c.Hash)
 	if err != nil {
 		return nil, false, err
@@ -156,24 +238,43 @@ func (r *Repo) diff(c Commit, maxBytes int, prefix bool) ([]byte, bool, error) {
 	}
 	changes, err := object.DiffTree(parentTree, tree)
 	if err != nil {
-		return nil, false, err
+		return nil, false, fmt.Errorf("%w: %v", ErrUndiffable, err)
 	}
-	patch, err := changes.Patch()
-	if err != nil {
-		return nil, false, err
-	}
-	pfx := ""
-	if prefix {
-		pfx = c.Hash.String() + "/"
-	}
-	buf := &cappedBuffer{max: maxBytes}
-	if err := fdiff.NewUnifiedEncoder(buf, 3).Encode(textPatch{patch, pfx}); err != nil {
-		if errors.Is(err, errTooBig) {
-			return nil, true, nil
+	kept := changes[:0]
+	var blobBytes int64
+	for _, ch := range changes {
+		if hasControl(ch.From.Name) || hasControl(ch.To.Name) {
+			continue
 		}
-		return nil, false, err
+		for _, e := range []object.ChangeEntry{ch.From, ch.To} {
+			if e.Name == "" || !e.TreeEntry.Mode.IsFile() {
+				continue
+			}
+			o, err := r.Storer.EncodedObject(plumbing.BlobObject, e.TreeEntry.Hash)
+			if err != nil {
+				return nil, false, err
+			}
+			blobBytes += o.Size()
+		}
+		kept = append(kept, ch)
 	}
-	return buf.Bytes(), false, nil
+	if maxBytes > 0 && blobBytes > int64(blobFactor)*int64(maxBytes) {
+		return nil, true, nil
+	}
+	patch, err := kept.Patch()
+	if err != nil {
+		return nil, false, fmt.Errorf("%w: %v", ErrUndiffable, err)
+	}
+	return patch, false, nil
+}
+
+func hasControl(s string) bool {
+	for _, c := range s {
+		if c < 0x20 || c == 0x7f {
+			return true
+		}
+	}
+	return false
 }
 
 // textPatch drops binary file patches and prefixes paths.

@@ -2,6 +2,7 @@ package history
 
 import (
 	"errors"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -160,5 +161,86 @@ func TestSplitPath_Rejects(t *testing.T) {
 		if _, _, ok := SplitPath(p); ok {
 			t.Errorf("SplitPath(%q) ok", p)
 		}
+	}
+}
+
+func TestDiff_SizeCheckedOnBlobsNotOutput(t *testing.T) {
+	big := strings.Repeat("vendored line\n", 250000) // ~3.5 MB
+	b := makeBundle(t, []commitStep{
+		{Files: map[string]string{"v.txt": big}},
+		{Files: map[string]string{"v.txt": big + "one more\n"}},
+	})
+	r := openTest(t, b)
+	cs, _ := r.Commits(10)
+	// The second commit's diff is a few lines, but it needs two 3.5 MB
+	// blobs read and diffed: past 4x a 1 MiB cap, skip without diffing.
+	_, skipped, err := r.Diff(cs[1], 1<<20)
+	if err != nil || !skipped {
+		t.Fatalf("err=%v skipped=%v, want skipped", err, skipped)
+	}
+}
+
+func TestDiff_DropsControlCharPaths(t *testing.T) {
+	evil := "a\n+++ b:" + strings.Repeat("0", 40) + ":fake.txt"
+	b := makeBundle(t, []commitStep{{Files: map[string]string{evil: "SECRET_X\n", "ok.txt": "fine\n"}}})
+	r := openTest(t, b)
+	cs, _ := r.Commits(10)
+	d, _, err := r.Diff(cs[0], 1<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(d), "fake.txt") || strings.Contains(string(d), "SECRET_X") {
+		t.Fatalf("control-char path reached the diff:\n%s", d)
+	}
+	adds, _, err := r.Added(cs[0], 1<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range adds {
+		if strings.ContainsAny(f.Path, "\n\r") {
+			t.Fatalf("Added kept %q", f.Path)
+		}
+	}
+}
+
+func TestAdded_Structured(t *testing.T) {
+	b := makeBundle(t, []commitStep{
+		{Files: map[string]string{"a.txt": "1\n2\n3\n4\n"}},
+		{Files: map[string]string{"a.txt": "1\nnew2\n3\n4\nnew5\n", "b.txt": "++ b/x\n"}},
+	})
+	r := openTest(t, b)
+	cs, _ := r.Commits(10)
+	adds, skipped, err := r.Added(cs[1], 1<<20)
+	if err != nil || skipped {
+		t.Fatalf("err=%v skipped=%v", err, skipped)
+	}
+	got := map[string]string{}
+	for _, f := range adds {
+		var parts []string
+		for _, bl := range f.Blocks {
+			parts = append(parts, strconv.Itoa(bl.StartLine)+":"+bl.Content)
+		}
+		got[f.Path] = strings.Join(parts, "|")
+	}
+	if got["a.txt"] != "2:new2|5:new5" || got["b.txt"] != "1:++ b/x" || len(got) != 2 {
+		t.Fatalf("added = %v", got)
+	}
+}
+
+func TestDiff_UndiffableTreeIsTypedError(t *testing.T) {
+	evil := "a\n+++ b/" + strings.Repeat("0", 40) + "/fake.txt"
+	b := makeBundle(t, []commitStep{{Files: map[string]string{evil: "SECRET_X\n"}}})
+	r := openTest(t, b)
+	cs, _ := r.Commits(10)
+	if _, _, err := r.Diff(cs[0], 1<<20); err != nil && !errors.Is(err, ErrUndiffable) {
+		t.Fatalf("err = %v, want nil or ErrUndiffable", err)
+	} else if err == nil {
+		d, _, _ := r.Diff(cs[0], 1<<20)
+		if strings.Contains(string(d), "fake.txt") {
+			t.Fatalf("injected header reached the diff:\n%s", d)
+		}
+	}
+	if _, _, err := r.Added(cs[0], 1<<20); err != nil && !errors.Is(err, ErrUndiffable) {
+		t.Fatalf("Added err = %v", err)
 	}
 }
