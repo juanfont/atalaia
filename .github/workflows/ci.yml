@@ -68,4 +68,4 @@ jobs:
           kingfisher --version
 
       - name: go test detector + integration
-        run: go test -count=1 -timeout 180s ./internal/detector ./internal/api
+        run: go test -count=1 -timeout 180s ./internal/detector ./internal/api ./internal/sweeps
