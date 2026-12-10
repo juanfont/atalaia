@@ -2,6 +2,7 @@ package api
 
 import (
 	"errors"
+	"io"
 	"mime"
 	"net/http"
 	"time"
@@ -13,6 +14,34 @@ import (
 	"github.com/juanfont/atalaia/internal/redact"
 	"github.com/juanfont/atalaia/internal/sweeps"
 )
+
+// uploadIdle is how long an upload may send nothing before it is cut:
+// a stalled upload holds a queue slot.
+var uploadIdle = 2 * time.Minute
+
+// idleReader pushes the read deadline uploadIdle past every read that
+// made progress, never past until.
+type idleReader struct {
+	r     io.Reader
+	rc    *http.ResponseController
+	until time.Time
+}
+
+func (b *idleReader) extend() {
+	d := time.Now().Add(uploadIdle)
+	if d.After(b.until) {
+		d = b.until
+	}
+	_ = b.rc.SetReadDeadline(d)
+}
+
+func (b *idleReader) Read(p []byte) (int, error) {
+	n, err := b.r.Read(p)
+	if n > 0 {
+		b.extend()
+	}
+	return n, err
+}
 
 // BundleContentType is the only body type POST /sweeps accepts.
 const BundleContentType = "application/x-git-bundle"
@@ -40,10 +69,11 @@ func (a *App) SubmitSweep(w http.ResponseWriter, r *http.Request) {
 	// server-wide limits stay in force.
 	rc := http.NewResponseController(w)
 	until := time.Now().Add(a.config.Server.Sweeps.UploadTimeout)
-	_ = rc.SetReadDeadline(until)
 	_ = rc.SetWriteDeadline(until.Add(time.Minute))
+	body := &idleReader{r: r.Body, rc: rc, until: until}
+	body.extend()
 	caller := clientFrom(r.Context())
-	v, err := a.sweeps.Submit(caller.name, r.Body)
+	v, err := a.sweeps.Submit(caller.name, body)
 	switch {
 	case err == nil:
 		writeJSON(w, http.StatusAccepted, apitypes.SweepResponse{SweepID: v.ID, Status: string(v.Status)})

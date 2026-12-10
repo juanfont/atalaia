@@ -15,10 +15,12 @@ type matcher struct {
 	vals  []string
 	alive []bool
 	live  int
+	// index lists each value's positions in vals.
+	index map[string][]int32
 }
 
 func newMatcher(values []string) *matcher {
-	m := &matcher{next: []map[byte]int32{{}}, fail: []int32{0}, own: [][]int32{nil}, dict: []int32{0}}
+	m := &matcher{next: []map[byte]int32{{}}, fail: []int32{0}, own: [][]int32{nil}, dict: []int32{0}, index: map[string][]int32{}}
 	for _, v := range values {
 		if v == "" {
 			continue
@@ -37,6 +39,7 @@ func newMatcher(values []string) *matcher {
 			s = n
 		}
 		m.own[s] = append(m.own[s], int32(len(m.vals)))
+		m.index[v] = append(m.index[v], int32(len(m.vals)))
 		m.vals = append(m.vals, v)
 		m.alive = append(m.alive, true)
 		m.live++
@@ -76,8 +79,8 @@ func (m *matcher) empty() bool { return m.live == 0 }
 
 // remove stops reporting v.
 func (m *matcher) remove(v string) {
-	for i, x := range m.vals {
-		if x == v && m.alive[i] {
+	for _, i := range m.index[v] {
+		if m.alive[i] {
 			m.alive[i] = false
 			m.live--
 		}

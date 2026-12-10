@@ -287,3 +287,32 @@ func TestSweeps_SlowUploadOutlastsServerTimeouts(t *testing.T) {
 		t.Fatalf("slow upload = %d %s", resp.StatusCode, body)
 	}
 }
+
+func TestSweeps_StalledUploadIsCut(t *testing.T) {
+	old := uploadIdle
+	uploadIdle = 150 * time.Millisecond
+	t.Cleanup(func() { uploadIdle = old })
+	srv := newSweepServer(t, true, fakeSweep(nil))
+	b := testBundle(t)
+	pr, pw := io.Pipe()
+	go func() {
+		_, _ = pw.Write(b[:len(b)/2])
+		time.Sleep(time.Second) // stall well past the idle limit
+		_, _ = pw.Write(b[len(b)/2:])
+		_ = pw.Close()
+	}()
+	req, _ := http.NewRequest("POST", srv.URL+"/sweeps", pr)
+	req.Header.Set("Authorization", "Bearer "+portalToken)
+	req.Header.Set("Content-Type", "application/x-git-bundle")
+	start := time.Now()
+	resp, err := http.DefaultClient.Do(req)
+	if err == nil {
+		resp.Body.Close()
+		if resp.StatusCode == http.StatusAccepted {
+			t.Fatal("a stalled upload was accepted")
+		}
+	}
+	if time.Since(start) > 900*time.Millisecond {
+		t.Fatalf("stalled upload held for %s", time.Since(start))
+	}
+}

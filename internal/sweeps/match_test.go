@@ -102,3 +102,21 @@ func TestLineCounter_OutOfOrderOffsetsStayFast(t *testing.T) {
 		t.Fatal("out-of-order offsets rescan the text")
 	}
 }
+
+func TestMatcher_RemoveIsConstantTime(t *testing.T) {
+	var vals []string
+	for i := 0; i < 60000; i++ {
+		vals = append(vals, "value-"+itoa(i)+"-x")
+	}
+	m := newMatcher(vals)
+	start := time.Now()
+	for _, v := range vals {
+		m.remove(v)
+	}
+	if el := time.Since(start); el > 500*time.Millisecond {
+		t.Fatalf("removing %d values took %s", len(vals), el)
+	}
+	if !m.empty() {
+		t.Fatal("matcher not empty after removing every value")
+	}
+}
