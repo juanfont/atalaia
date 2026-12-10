@@ -73,7 +73,8 @@ func newManager(t *testing.T, g *gate, c *clock, ready func() bool) (*Manager, s
 	if ready == nil {
 		ready = func() bool { return true }
 	}
-	m := NewManager(testCfg(dir), g.run, ManagerOptions{Now: c.Now, Ready: ready})
+	_ = ready
+	m := NewManager(testCfg(dir), g.run, ManagerOptions{Now: c.Now})
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(func() { cancel(); m.Wait() })
 	m.Start(ctx)
@@ -242,31 +243,6 @@ func TestReaper_MaxRuntime(t *testing.T) {
 		t.Fatalf("err = %q", got.Err)
 	}
 	waitEmpty(t, dir)
-}
-
-func TestReaper_LLMOutage(t *testing.T) {
-	c := newClock()
-	g := newGate()
-	var mu sync.Mutex
-	up := true
-	m, _ := newManager(t, g, c, func() bool { mu.Lock(); defer mu.Unlock(); return up })
-	v, _ := m.Submit("portal", bytes.NewReader(bundleBytes(t)))
-	<-g.started
-	mu.Lock()
-	up = false
-	mu.Unlock()
-	m.reap()
-	c.Add(20 * time.Minute)
-	m.reap()
-	if got, _ := m.Get("portal", v.ID); got.Status != StatusRunning {
-		t.Fatalf("failed after 20m of outage: %+v", got)
-	}
-	c.Add(11 * time.Minute)
-	m.reap()
-	got := waitStatus(t, m, "portal", v.ID, StatusFailed)
-	if !strings.Contains(got.Err, "unreachable") {
-		t.Fatalf("err = %q", got.Err)
-	}
 }
 
 func TestRunning_RespectsMaxRunning(t *testing.T) {

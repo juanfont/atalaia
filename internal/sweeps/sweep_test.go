@@ -2,8 +2,10 @@ package sweeps
 
 import (
 	"context"
+	"errors"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -167,4 +169,84 @@ func TestRun_InHeadUnknownWhenHeadFilesSkipped(t *testing.T) {
 	if len(fs) != 1 || fs[0].InHead != nil || !st.HeadIncomplete {
 		t.Fatalf("in_head = %v, incomplete = %v; want unknown", fs[0].InHead, st.HeadIncomplete)
 	}
+}
+
+// outage is a model that is down until up is set.
+type outage struct {
+	mu sync.Mutex
+	up bool
+}
+
+func (o *outage) ready() bool { o.mu.Lock(); defer o.mu.Unlock(); return o.up }
+func (o *outage) set(up bool) { o.mu.Lock(); o.up = up; o.mu.Unlock() }
+
+type downAdj struct {
+	o *outage
+	fakeAdj
+}
+
+func (d *downAdj) AdjudicateSweep(ctx context.Context, diff []byte, deduped []detector.DedupedFinding, opt llm.SweepOptions) (llm.AdjudicateResult, []string, error) {
+	d.fail = !d.o.ready()
+	return d.fakeAdj.AdjudicateSweep(ctx, diff, deduped, opt)
+}
+
+func TestRun_PausesWhileModelDown(t *testing.T) {
+	repo, _ := openRepo(t, buildRepo(t, []step{{Files: map[string]string{"a.txt": "SECRET_O\n"}}}))
+	o := &outage{}
+	go func() { time.Sleep(200 * time.Millisecond); o.set(true) }()
+	cfg := runCfg()
+	cfg.Ready, cfg.OutageMax, cfg.PollEvery = o.ready, 5*time.Second, 10*time.Millisecond
+	fs, _ := runOn(t, repo, &downAdj{o: o}, cfg)
+	if len(fs) != 1 || fs[0].Verdict != llm.VerdictConfirmed {
+		t.Fatalf("findings = %+v, want reviewed once the model is back", fs)
+	}
+}
+
+func TestRun_ModelDownMidCallRetriesAfterRecovery(t *testing.T) {
+	repo, _ := openRepo(t, buildRepo(t, []step{{Files: map[string]string{"a.txt": "SECRET_M\n"}}}))
+	o := &outage{up: true}
+	calls := 0
+	adj := &flakyAdj{onCall: func() bool {
+		calls++
+		if calls == 1 {
+			o.set(false)
+			go func() { time.Sleep(100 * time.Millisecond); o.set(true) }()
+			return false
+		}
+		return true
+	}}
+	cfg := runCfg()
+	cfg.Ready, cfg.OutageMax, cfg.PollEvery = o.ready, 5*time.Second, 10*time.Millisecond
+	fs, _ := runOn(t, repo, adj, cfg)
+	if len(fs) != 1 || fs[0].Verdict != llm.VerdictConfirmed || calls != 2 {
+		t.Fatalf("findings = %+v calls = %d", fs, calls)
+	}
+}
+
+func TestRun_FailsAfterOutageMax(t *testing.T) {
+	repo, _ := openRepo(t, buildRepo(t, []step{{Files: map[string]string{"a.txt": "SECRET_Z\n"}}}))
+	o := &outage{}
+	cfg := runCfg()
+	cfg.Ready, cfg.OutageMax, cfg.PollEvery = o.ready, 100*time.Millisecond, 10*time.Millisecond
+	_, _, err := Run(context.Background(), repo, []detector.Detector{secretDet()}, &downAdj{o: o}, cfg, nil)
+	if !errors.Is(err, ErrModelUnreachable) {
+		t.Fatalf("err = %v, want ErrModelUnreachable", err)
+	}
+}
+
+// flakyAdj succeeds or leaves everything unreviewed per onCall.
+type flakyAdj struct{ onCall func() bool }
+
+func (f *flakyAdj) AdjudicateSweep(_ context.Context, _ []byte, deduped []detector.DedupedFinding, _ llm.SweepOptions) (llm.AdjudicateResult, []string, error) {
+	ok := f.onCall()
+	var res llm.AdjudicateResult
+	var unrev []string
+	for _, d := range deduped {
+		if !ok {
+			unrev = append(unrev, d.ID)
+			continue
+		}
+		res.Verdicts = append(res.Verdicts, llm.Verdict{FindingID: d.ID, Verdict: llm.VerdictConfirmed, Confidence: 0.9})
+	}
+	return res, unrev, nil
 }

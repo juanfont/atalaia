@@ -68,6 +68,37 @@ type Config struct {
 	// HeadFileMax caps each HEAD file searched for in_head; default
 	// 64 MiB.
 	HeadFileMax int64
+	// Ready reports whether the model is reachable. When set, review
+	// waits while it is false, up to OutageMax, then the sweep fails
+	// with ErrModelUnreachable. PollEvery defaults to 5s.
+	Ready     func() bool
+	OutageMax time.Duration
+	PollEvery time.Duration
+}
+
+// waitReady blocks while the model is unreachable, up to OutageMax.
+func (c Config) waitReady(ctx context.Context) error {
+	if c.Ready == nil || c.Ready() {
+		return nil
+	}
+	every := c.PollEvery
+	if every <= 0 {
+		every = 5 * time.Second
+	}
+	deadline := time.Now().Add(c.OutageMax)
+	t := time.NewTicker(every)
+	defer t.Stop()
+	for !c.Ready() {
+		if time.Now().After(deadline) {
+			return ErrModelUnreachable
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-t.C:
+		}
+	}
+	return nil
 }
 
 const defaultHeadFileMax = 64 << 20
@@ -171,9 +202,37 @@ func adjudicate(ctx context.Context, repo *history.Repo, adj Adjudicator, cfg Co
 			deduped[i] = detector.DedupedFinding{ID: f.ID, File: v.Introduced.File, Line: v.Introduced.Line,
 				Match: v.Match, Detections: v.Detections, AnyVerified: v.AnyVerified}
 		}
+		if err := cfg.waitReady(ctx); err != nil {
+			return err
+		}
 		res, unreviewed, err := adj.AdjudicateSweep(ctx, diff, deduped, opt)
 		if err != nil {
 			return err
+		}
+		if len(unreviewed) > 0 && cfg.Ready != nil && !cfg.Ready() {
+			// The model went down during the call: wait for it, then
+			// review what failed once more.
+			if err := cfg.waitReady(ctx); err != nil {
+				return err
+			}
+			failed := map[string]bool{}
+			for _, id := range unreviewed {
+				failed[id] = true
+			}
+			var again []detector.DedupedFinding
+			for _, d := range deduped {
+				if failed[d.ID] {
+					again = append(again, d)
+				}
+			}
+			res2, unrev2, err := adj.AdjudicateSweep(ctx, diff, again, opt)
+			if err != nil {
+				return err
+			}
+			res.Verdicts = append(res.Verdicts, res2.Verdicts...)
+			res.LLMCalls += res2.LLMCalls
+			res.LLMLatency += res2.LLMLatency
+			unreviewed = unrev2
 		}
 		st.LLMCalls += res.LLMCalls
 		st.LLMTime += res.LLMLatency

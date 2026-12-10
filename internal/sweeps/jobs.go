@@ -82,8 +82,6 @@ func (j *job) view() JobView {
 type ManagerOptions struct {
 	// Now defaults to time.Now.
 	Now func() time.Time
-	// Ready reports whether the model is reachable; nil means always.
-	Ready func() bool
 	// OnFinish, when set, is called once per job that ran, with its
 	// final view.
 	OnFinish func(JobView, time.Duration)
@@ -105,9 +103,8 @@ type Manager struct {
 	running int
 	// uploading counts uploads still streaming: they hold a queue slot
 	// and room on the volume before a single byte is written.
-	uploading   int
-	wake        chan struct{}
-	outageSince time.Time
+	uploading int
+	wake      chan struct{}
 	// workers tracks running jobs, so shutdown can wait for each to
 	// delete its repository data.
 	workers sync.WaitGroup
@@ -118,9 +115,6 @@ type Manager struct {
 func NewManager(cfg types.SweepsConfig, run RunFunc, opt ManagerOptions) *Manager {
 	if opt.Now == nil {
 		opt.Now = time.Now
-	}
-	if opt.Ready == nil {
-		opt.Ready = func() bool { return true }
 	}
 	if opt.FreeBytes == nil {
 		opt.FreeBytes = FreeBytes
@@ -395,19 +389,13 @@ func publicError(err error) string {
 	return "sweep failed; the server log has details"
 }
 
-// reap drops expired results and fails jobs over max_runtime or waiting
-// out a model outage longer than llm_outage_max.
+// reap drops expired results and fails jobs over max_runtime. Model
+// outages are handled by Run, which pauses review while the model is
+// down.
 func (m *Manager) reap() {
 	now := m.opt.Now()
-	ready := m.opt.Ready()
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if ready {
-		m.outageSince = time.Time{}
-	} else if m.outageSince.IsZero() {
-		m.outageSince = now
-	}
-	outage := !m.outageSince.IsZero() && now.Sub(m.outageSince) > m.cfg.LLMOutageMax
 	for id, j := range m.jobs {
 		switch j.status {
 		case StatusRunning:
@@ -416,9 +404,6 @@ func (m *Manager) reap() {
 			}
 			if now.Sub(j.started) > m.cfg.MaxRuntime {
 				j.failReason = "sweep ran longer than server.sweeps.max_runtime"
-				j.cancel()
-			} else if outage {
-				j.failReason = "model unreachable for longer than server.sweeps.llm_outage_max"
 				j.cancel()
 			}
 		case StatusDone, StatusFailed, StatusCanceled:

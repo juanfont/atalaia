@@ -153,13 +153,14 @@ func (a *App) Serve() error {
 			MaxFindings:        s.MaxFindings,
 			MaxPromptTokens:    s.MaxPromptTokens,
 			DetectTimeout:      s.DetectTimeout,
+			Ready:              a.reachability.Ready,
+			OutageMax:          s.LLMOutageMax,
 		}
 		run := func(ctx context.Context, repo *history.Repo, p sweeps.Progress) ([]sweeps.Finding, sweeps.Stats, error) {
 			return sweeps.Run(ctx, repo, dets, adjudicator, runCfg, p)
 		}
 		reveal, model := a.config.Observability.Audit.RevealMatches, a.config.LLM.Model
 		a.sweeps = sweeps.NewManager(s, run, sweeps.ManagerOptions{
-			Ready: a.reachability.Ready,
 			OnFinish: func(v sweeps.JobView, _ time.Duration) {
 				metrics.ObserveSweep(string(v.Status), v.Stats.CommitsWalked, v.Stats.LLMTime)
 				if v.Status != sweeps.StatusDone {
