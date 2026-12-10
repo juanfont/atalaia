@@ -79,7 +79,7 @@ func newSweepServer(t *testing.T, enabled bool, run sweeps.RunFunc) *httptest.Se
 	dir := filepath.Join(t.TempDir(), "sweeps")
 	_ = os.Mkdir(dir, 0o700)
 	scfg := types.SweepsConfig{Enabled: enabled, Dir: dir, MaxBundleBytes: 64 << 10, MaxObjectBytes: 1 << 20, MaxRunning: 1, QueueMax: 2,
-		MaxRuntime: time.Hour, LLMOutageMax: time.Hour, ResultGrace: time.Hour, ResultTTL: time.Hour}
+		MaxRuntime: time.Hour, LLMOutageMax: time.Hour, UploadTimeout: time.Minute, ResultGrace: time.Hour, ResultTTL: time.Hour}
 	cfg := &types.Config{
 		Fingerprint: types.FingerprintConfig{Key: bytes.Repeat([]byte{7}, 32), Version: "v1"},
 		Server: types.ServerConfig{MaxBodyBytes: 1 << 20, Sweeps: scfg, Clients: []types.ClientConfig{
@@ -251,5 +251,39 @@ func TestSweeps_DeleteCancels(t *testing.T) {
 	resp, _ = sweepReq(t, srv, "GET", "/sweeps/"+sr.SweepID, portalToken, "", nil)
 	if resp.StatusCode != http.StatusNotFound {
 		t.Fatalf("GET after DELETE = %d, want 404", resp.StatusCode)
+	}
+}
+
+func TestSweeps_SlowUploadOutlastsServerTimeouts(t *testing.T) {
+	srv := newSweepServer(t, true, fakeSweep(nil))
+	// Rebuild the listener with tight server timeouts, as in production.
+	handler := srv.Config.Handler
+	srv.Close()
+	slow := httptest.NewUnstartedServer(handler)
+	slow.Config.ReadTimeout = 200 * time.Millisecond
+	slow.Config.WriteTimeout = 200 * time.Millisecond
+	slow.Start()
+	t.Cleanup(slow.Close)
+
+	b := testBundle(t)
+	pr, pw := io.Pipe()
+	go func() {
+		for i := 0; i < len(b); i += len(b)/6 + 1 {
+			time.Sleep(100 * time.Millisecond)
+			_, _ = pw.Write(b[i:min(len(b), i+len(b)/6+1)])
+		}
+		_ = pw.Close()
+	}()
+	req, _ := http.NewRequest("POST", slow.URL+"/sweeps", pr)
+	req.Header.Set("Authorization", "Bearer "+portalToken)
+	req.Header.Set("Content-Type", "application/x-git-bundle")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode != http.StatusAccepted {
+		t.Fatalf("slow upload = %d %s", resp.StatusCode, body)
 	}
 }

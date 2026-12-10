@@ -751,7 +751,7 @@ func TestSweepsDefaults(t *testing.T) {
 		MaxBundleBytes: 4 << 30, MinFreeBytes: 10 << 30, MaxObjectBytes: 512 << 20,
 		MaxRunning: 1, QueueMax: 2, MaxCommits: 500000, MaxCommitDiffBytes: 1 << 20,
 		MaxFindings: 2000, MaxPromptTokens: 8000,
-		DetectTimeout: 60 * time.Second, LLMOutageMax: 30 * time.Minute, MaxRuntime: 24 * time.Hour,
+		DetectTimeout: 60 * time.Second, UploadTimeout: 30 * time.Minute, LLMOutageMax: 30 * time.Minute, MaxRuntime: 24 * time.Hour,
 		ResultGrace: 10 * time.Minute, ResultTTL: 24 * time.Hour,
 	}
 	if s != want {
@@ -796,6 +796,7 @@ func TestSweepsValidation(t *testing.T) {
 		"server.sweeps.max_prompt_tokens":     func(s *SweepsConfig) { s.MaxPromptTokens = 0 },
 		"server.sweeps.detect_timeout":        func(s *SweepsConfig) { s.DetectTimeout = 0 },
 		"server.sweeps.llm_outage_max":        func(s *SweepsConfig) { s.LLMOutageMax = 0 },
+		"server.sweeps.upload_timeout":        func(s *SweepsConfig) { s.UploadTimeout = 0 },
 		"server.sweeps.max_runtime":           func(s *SweepsConfig) { s.MaxRuntime = 0 },
 		"server.sweeps.result_grace":          func(s *SweepsConfig) { s.ResultGrace = 0 },
 		"server.sweeps.result_ttl":            func(s *SweepsConfig) { s.ResultTTL = 0 },

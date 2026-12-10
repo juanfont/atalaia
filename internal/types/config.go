@@ -72,10 +72,13 @@ type SweepsConfig struct {
 	MaxFindings        int
 	MaxPromptTokens    int
 	DetectTimeout      time.Duration
-	LLMOutageMax       time.Duration
-	MaxRuntime         time.Duration
-	ResultGrace        time.Duration
-	ResultTTL          time.Duration
+	// UploadTimeout replaces server.read_timeout and write_timeout for
+	// POST /sweeps: a bundle of gigabytes takes minutes to upload.
+	UploadTimeout time.Duration
+	LLMOutageMax  time.Duration
+	MaxRuntime    time.Duration
+	ResultGrace   time.Duration
+	ResultTTL     time.Duration
 }
 
 // TreeConfig controls POST /scan/tree. Secrets in a tree request must
@@ -426,6 +429,7 @@ func setDefaults() {
 	viper.SetDefault("server.sweeps.max_prompt_tokens", 8000)
 	viper.SetDefault("server.sweeps.detect_timeout", 60*time.Second)
 	viper.SetDefault("server.sweeps.llm_outage_max", 30*time.Minute)
+	viper.SetDefault("server.sweeps.upload_timeout", 30*time.Minute)
 	viper.SetDefault("server.sweeps.max_runtime", 24*time.Hour)
 	viper.SetDefault("server.sweeps.result_grace", 10*time.Minute)
 	viper.SetDefault("server.sweeps.result_ttl", 24*time.Hour)
@@ -532,6 +536,7 @@ func readSweepsConfig() (SweepsConfig, error) {
 		MaxPromptTokens: viper.GetInt("server.sweeps.max_prompt_tokens"),
 		DetectTimeout:   viper.GetDuration("server.sweeps.detect_timeout"),
 		LLMOutageMax:    viper.GetDuration("server.sweeps.llm_outage_max"),
+		UploadTimeout:   viper.GetDuration("server.sweeps.upload_timeout"),
 		MaxRuntime:      viper.GetDuration("server.sweeps.max_runtime"),
 		ResultGrace:     viper.GetDuration("server.sweeps.result_grace"),
 		ResultTTL:       viper.GetDuration("server.sweeps.result_ttl"),
@@ -798,6 +803,7 @@ func validateConfig(cfg *Config) error {
 			{"server.sweeps.max_prompt_tokens must be >= 1", s.MaxPromptTokens >= 1},
 			{"server.sweeps.detect_timeout must be > 0", s.DetectTimeout > 0},
 			{"server.sweeps.llm_outage_max must be > 0", s.LLMOutageMax > 0},
+			{"server.sweeps.upload_timeout must be > 0", s.UploadTimeout > 0},
 			{"server.sweeps.max_runtime must be > 0", s.MaxRuntime > 0},
 			{"server.sweeps.result_grace must be > 0", s.ResultGrace > 0},
 			{"server.sweeps.result_ttl must be > 0", s.ResultTTL > 0},

@@ -135,6 +135,10 @@ server:
   defaults.
 - **Measured sizes**: see the table in
   [the sweep design](superpowers/specs/2026-12-09-history-sweep-design.md#storage).
+- **Uploads get `server.sweeps.upload_timeout` (default 30m)** in place
+  of `server.read_timeout` and `write_timeout`, which are sized for
+  diffs. A reverse proxy in front needs a matching body timeout and
+  `max_bundle_bytes` body limit.
 - **Sweeps use the model only when nothing else wants it**, one call at
   a time, so `/check` keeps its latency. A large history can still take
   hours. `server.sweeps.max_runtime` (default 24h) bounds it.

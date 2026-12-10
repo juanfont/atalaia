@@ -4,6 +4,7 @@ import (
 	"errors"
 	"mime"
 	"net/http"
+	"time"
 
 	"github.com/gorilla/mux"
 	"github.com/juanfont/atalaia/apitypes"
@@ -34,6 +35,13 @@ func (a *App) SubmitSweep(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnsupportedMediaType, "send the bundle with Content-Type: "+BundleContentType)
 		return
 	}
+	// server.read_timeout and write_timeout are sized for diffs; a
+	// bundle can take minutes. Missing deadline support only means the
+	// server-wide limits stay in force.
+	rc := http.NewResponseController(w)
+	until := time.Now().Add(a.config.Server.Sweeps.UploadTimeout)
+	_ = rc.SetReadDeadline(until)
+	_ = rc.SetWriteDeadline(until.Add(time.Minute))
 	caller := clientFrom(r.Context())
 	v, err := a.sweeps.Submit(caller.name, r.Body)
 	switch {
