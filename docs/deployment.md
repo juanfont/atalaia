@@ -93,7 +93,7 @@ swap is set up: nothing written there can be read after a reboot.
 atalaia-sweeps  /dev/disk/by-id/<sweep-disk>  /dev/urandom  plain,cipher=aes-xts-plain64,size=512,tmp=ext4
 
 # /etc/fstab
-/dev/mapper/atalaia-sweeps  /var/lib/atalaia/sweeps  ext4  defaults,nodev,nosuid,noexec  0  2
+/dev/mapper/atalaia-sweeps  /var/lib/atalaia/sweeps  ext4  defaults,nodev,nosuid,noexec  0  0
 
 # /etc/tmpfiles.d/atalaia-sweeps.conf: the volume is formatted at every
 # boot, so its root comes back owned by root.
