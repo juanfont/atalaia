@@ -7,11 +7,9 @@
   <a href="https://github.com/juanfont/atalaia/blob/main/LICENSE"><img src="https://img.shields.io/badge/license-BSD--3--Clause-blue.svg" alt="license"></a>
 </p>
 
-Atalaia is a stateless HTTP service that filters false positives out of regex secret scanners (`gitleaks`, `trufflehog`, and optionally `kingfisher`) using a local OpenAI-compatible LLM.
+Regex secret scanners drown teams in test fixtures and placeholder keys until everybody stops reading the alerts. Atalaia sits in front of `gitleaks`, `trufflehog`, and optionally `kingfisher` as a stateless HTTP service, and uses a local OpenAI-compatible LLM to filter out the noise.
 
-Send a unified diff to `POST /check`, or upload repository files to `POST /scan/tree`. Atalaia runs the enabled detectors in parallel, deduplicates their findings, asks the model to review each match in its surrounding code, and returns a verdict per finding (`confirmed`, `dismissed`, or `unreviewed`).
-
-Regex scanners are noisy enough that teams either ignore them or spend time triaging test fixtures and placeholder keys by hand. Letting a local model judge each candidate in context cuts most of that noise without sending code or secrets to an external API. You can call Atalaia from a pre-commit hook or CI job, or run a single instance behind a GitLab, GitHub, or Bitbucket webhook to scan every push across an organisation.
+Send a unified diff to `POST /check` or repository files to `POST /scan/tree`. Atalaia runs the enabled detectors in parallel, deduplicates what they find, asks the model to judge each match in its surrounding code, and returns a verdict per finding: `confirmed`, `dismissed`, or `unreviewed`. Call it from CI or behind a git webhook watching every push. Atalaia does not block merges or page anyone; the caller decides what to do with a verdict.
 
 > _atalaia_, from Andalusi Arabic _ṭalāyiʿ_ through Galician-Portuguese, the watchtower posted ahead of the army to see what is coming.
 
@@ -43,20 +41,21 @@ Regex scanners are noisy enough that teams either ignore them or spend time tria
            verdicts[] + optional discoveries[] + stats
 ```
 
-Atalaia ships as a single Go binary next to an OpenAI-compatible model server ([vLLM](https://docs.vllm.ai), llama.cpp, Ollama) on the same host or a private network. It never stores diffs, files, findings, or verdicts; the caller decides whether to block a merge, open an issue, or notify a developer.
+Atalaia is a single Go binary meant to sit next to [vLLM](https://docs.vllm.ai) or llama.cpp on the same host or a private network. Yes, the prompts include the raw matched value so the model can inspect it, which is why the model belongs on hardware you control. API responses and normal logs only carry redacted previews.
 
-A few notable features beyond basic diff checking:
+Normally the regex detectors find candidates and the LLM filters them. You can also opt into a deep read with `deep=true` in JSON or `?deep=1` on a raw `/check` diff. That runs a second pass where the model reads added lines cold to catch secrets no rule matched. Every proposed value must appear verbatim in the diff and survive the regular adjudication prompt before landing in `discoveries[]`. Keep it off on blocking hooks and use it on async watchers.
 
-- **Tree scan mode (`POST /scan/tree`).** Opt-in multipart endpoint for scanning a repository's current files instead of synthetic diffs. Files are written to a per-request directory on a Linux `tmpfs` mount (verified via `statfs` at startup and deleted as soon as detection finishes), so `trufflehog` and `kingfisher` run in native directory mode with real paths, exact line numbers across duplicate copies of a key, and path allowlists. Tree requests share the LLM slot at lower priority than `/check` so pushes keep their latency.
-- **History sweeps (`/sweeps`).** Opt-in background scans of a repository's whole history. A caller uploads `git bundle create --all`; Atalaia walks every commit, reports each secret once at the commit that introduced it, says whether it is still in `HEAD`, and reviews findings only while no `/check` or `/scan/tree` request wants the model. Results come back by polling a job ID. Repository data sits on disk for the life of the job only; put the sweep directory on a throwaway encrypted volume.
-- **Deep read (`deep=true` / `?deep=1` on `/check`).** Optional second pass for non-gating callers like webhook watchers. The model reads added lines cold to catch credentials no detector rule matched. Every proposed value must appear verbatim in the diff (otherwise it is discarded) and passes through the same adjudication prompt before landing in `discoveries[]`. Off by default.
-- **Keyed fingerprints.** When `ATALAIA_FINGERPRINT_KEY` is configured, verdicts and discoveries carry an opaque keyed HMAC (`fingerprint`) for clients explicitly granted `fingerprints: true`. This lets a caller track the same secret across files and commits without ever storing the raw value.
+Other endpoints and options:
+
+- `POST /scan/tree` accepts a multipart upload of repository files so `trufflehog` and `kingfisher` can run in native directory mode with real paths and path allowlists. Tree scans queue behind `/check` on the LLM slot so push latency stays flat.
+- `/sweeps` runs a background scan across a repository's full git history. Upload `git bundle create --all`, and Atalaia walks every commit, traces each secret back to the commit that introduced it, checks whether it is still in `HEAD`, and only uses the LLM when no `/check` or `/scan/tree` request is waiting.
+- Keyed fingerprints attach an opaque HMAC to verdicts and discoveries when `ATALAIA_FINGERPRINT_KEY` is set and a client has `fingerprints: true`, so downstream tools can track a secret across commits and repos without storing the raw value.
 
 ## Quickstart
 
-### Docker Compose (local demo)
+### Docker Compose
 
-The repository includes a [docker-compose.yml](docker-compose.yml) that runs Atalaia alongside Ollama:
+[docker-compose.yml](docker-compose.yml) starts Atalaia next to Ollama so you can try it locally:
 
 ```sh
 docker compose up -d
@@ -65,11 +64,11 @@ curl -X POST -H 'content-type: text/x-diff' \
     http://localhost:8080/check
 ```
 
-The first `/check` pulls `qwen2.5:1.5b` (~1 GB) into the Ollama volume. CPU Ollama is slow and meant only for testing the plumbing. For real workloads, run vLLM on a GPU and set `ATALAIA_LLM_ENDPOINT` and `ATALAIA_LLM_MODEL`.
+The first `/check` pulls `qwen2.5:1.5b`, roughly 1 GB, into the Ollama volume. Ollama on CPU is slow and only meant to verify the plumbing. For real workloads, run vLLM on a GPU and set `ATALAIA_LLM_ENDPOINT` and `ATALAIA_LLM_MODEL`.
 
 ### Container image
 
-Tagged releases publish a multi-arch image (`linux/amd64`, `linux/arm64`, non-root, ~110 MB) to GHCR with `atalaia` plus pinned `trufflehog` and `kingfisher` binaries:
+Tagged releases publish a multi-arch image for `linux/amd64` and `linux/arm64` to GHCR, non-root and around 110 MB, with `atalaia`, `trufflehog`, and `kingfisher` bundled. Prompt templates live under `/etc/atalaia/prompts/`.
 
 ```sh
 docker run --rm -p 8080:8080 \
@@ -78,7 +77,7 @@ docker run --rm -p 8080:8080 \
   ghcr.io/juanfont/atalaia:latest
 ```
 
-To supply custom rulesets or config, mount them into `/etc/atalaia/`:
+Mount custom rulesets or config under `/etc/atalaia/`:
 
 ```sh
 docker run --rm -p 8080:8080 \
@@ -87,8 +86,6 @@ docker run --rm -p 8080:8080 \
   -e ATALAIA_LLM_ENDPOINT=http://vllm:8000/v1 \
   ghcr.io/juanfont/atalaia:latest
 ```
-
-Prompt templates are bundled under `/etc/atalaia/prompts/` inside the image.
 
 ### From source
 
@@ -106,9 +103,9 @@ vllm serve google/gemma-4-E4B-it \
     --host 127.0.0.1 --port 8000
 ```
 
-On a 40 GiB GPU, Qwen4-35B-A3B scores better on the [holdout comparison](internal/integration/testdata/QWEN4-2026-12-08.md), though it requires a vLLM nightly and some memory tuning. See [docs/deployment.md](docs/deployment.md#qwen4-35b-a3b-on-a-40-gib-gpu).
+On a 40 GiB GPU, Qwen4-35B-A3B scored 28/32 on our [frozen holdout](internal/integration/testdata/QWEN4-2026-12-08.md) versus 25/32 for Gemma 4 26B-A4B, though it needs a vLLM nightly and some memory flags. See [docs/deployment.md](docs/deployment.md#qwen4-35b-a3b-on-a-40-gib-gpu).
 
-Copy the example config, check it, and start the server:
+Copy the example config, validate it, probe the LLM, and start the server:
 
 ```sh
 cp config.example.yaml /etc/atalaia/atalaia.yaml
@@ -121,59 +118,56 @@ cp config.example.yaml /etc/atalaia/atalaia.yaml
 
 | Endpoint | Purpose |
 |---|---|
-| `POST /check` | Scan a unified diff (`text/x-diff` or JSON `{"diff": "..."}`). Returns verdicts, optional discoveries, and stats. |
-| `POST /scan/tree` | Scan uploaded files (`multipart/form-data`) in native directory mode. Enabled when `server.tree.dir` is set. |
-| `POST /sweeps`, `GET`/`DELETE /sweeps/{id}` | Sweep a repository's history from an uploaded git bundle, in the background. Enabled with `server.sweeps.enabled`. |
-| `GET /healthz` | Liveness probe (always 200 while the process is running). |
-| `GET /readyz` | Readiness probe (200/503 from the cached LLM healthcheck). |
+| `POST /check` | Scan a unified diff, sent as `text/x-diff` or JSON `{"diff": "..."}`. Returns verdicts, optional discoveries, and stats. |
+| `POST /scan/tree` | Scan uploaded files as `multipart/form-data`. Enabled when `server.tree.dir` is set. |
+| `POST /sweeps`, `GET`/`DELETE /sweeps/{id}` | Run, poll, or cancel a background history sweep. Enabled with `server.sweeps.enabled`. |
+| `GET /healthz` | Liveness probe, always 200 while the process is up. |
+| `GET /readyz` | Readiness probe, 200 or 503 from the cached LLM healthcheck. |
 | `GET /version` | Atalaia version, configured LLM model, and prompt template hashes. |
 
-`/metrics` runs on a separate listener (`observability.metrics_addr`, default `:9090`) so Prometheus scraping stays off the main port.
+Prometheus metrics run on a separate listener, `observability.metrics_addr`, `:9090` by default, so scraping stays off the main port.
 
-See [docs/api.md](docs/api.md) for the full contract, redaction rules, status codes, and response examples. Go callers can import the wire types directly from [`github.com/juanfont/atalaia/apitypes`](apitypes) (standard library only, no transitive Atalaia dependencies).
+The full contract, redaction rules, status codes, and response examples are in [docs/api.md](docs/api.md). Go callers can import [`github.com/juanfont/atalaia/apitypes`](apitypes) directly; it uses only the standard library and pulls in none of Atalaia's server dependencies.
 
 ## Configuration
 
-Atalaia reads `atalaia.yaml` from `./`, `$HOME/.atalaia/`, or `/etc/atalaia/` (or `-c <path>`). Any YAML key can be overridden with an `ATALAIA_` environment variable by replacing dots with underscores (for example `llm.endpoint` becomes `ATALAIA_LLM_ENDPOINT`).
+Atalaia looks for `atalaia.yaml` in `./`, `$HOME/.atalaia/`, and `/etc/atalaia/`, or at the path given with `-c`. Any YAML key can be overridden with an `ATALAIA_` environment variable by turning dots into underscores, so `llm.endpoint` becomes `ATALAIA_LLM_ENDPOINT`.
 
-See [config.example.yaml](config.example.yaml) for every option:
+Every option is documented in [config.example.yaml](config.example.yaml), covering detectors, LLM concurrency and budgets, tree scans, history sweeps, and client permissions.
 
-- **Detectors:** choose enabled scanners (`detectors.enabled`), pass custom rule files (`detectors.gitleaks.config`, `detectors.trufflehog.config`, `detectors.kingfisher.rules`), filter trufflehog detectors, or append `extra_args`.
-- **LLM:** endpoint, model, concurrency (`max_inflight`, `queue_max`), batch size (`max_findings_per_call`), context budgets, prompt profiles, and `deep_scan` settings.
-- **Tree scan:** `server.tree.dir` (must be on `tmpfs`), `server.tree.max_files` (default 2,000), and `server.tree.max_inflight` (default 1).
-- **History sweeps:** `server.sweeps.enabled`, `server.sweeps.dir` (mode 0700, wiped at startup), size and queue limits; clients need `sweeps: true`.
-- **Clients and secrets:** named callers are declared under `server.clients`, with tokens supplied strictly through `ATALAIA_CLIENT_<NAME>_TOKEN` (at least 32 bytes). Secrets (`ATALAIA_CLIENT_*_TOKEN`, `ATALAIA_FINGERPRINT_KEY`, `ATALAIA_TAILSCALE_AUTH_KEY`) are refused if placed in the YAML file.
+Secrets never go in the YAML. Named callers live under `server.clients`, with tokens supplied only through `ATALAIA_CLIENT_<NAME>_TOKEN` of at least 32 bytes. `ATALAIA_FINGERPRINT_KEY` and `ATALAIA_TAILSCALE_AUTH_KEY` work the same way; putting any of them in the config file makes Atalaia refuse to start.
 
 ## Deployment and TLS
 
-Atalaia serves plain HTTP. In production, either:
+Atalaia serves plain HTTP on purpose. Bind it to `127.0.0.1:8080` behind Caddy or nginx,
 
-1. **Put it behind a reverse proxy on loopback.** Bind Atalaia to `127.0.0.1:8080` and terminate TLS in Caddy, nginx, or Envoy:
-   ```
-   atalaia.example.com {
-       reverse_proxy 127.0.0.1:8080
-   }
-   ```
-2. **Expose it only on a Tailscale or Headscale tailnet.** Set `tailscale.enabled: true`, `tailscale.listen_only: true`, and `ATALAIA_TAILSCALE_AUTH_KEY`. The host port stays unbound and tailnet ACLs control who can reach the service.
+```
+atalaia.example.com {
+    reverse_proxy 127.0.0.1:8080
+}
+```
 
-In either setup, configure `server.clients` so `/check` and `/scan/tree` require a bearer token per caller. `/healthz`, `/readyz`, and `/version` remain unauthenticated for probes. See [docs/deployment.md](docs/deployment.md) for systemd units, tmpfs mounts, and a worked GitLab webhook setup.
+or expose it only on a Tailscale or Headscale tailnet by setting `tailscale.enabled: true`, `tailscale.listen_only: true`, and `ATALAIA_TAILSCALE_AUTH_KEY`. That leaves the host port unbound and lets tailnet ACLs control access.
+
+Configure `server.clients` so `/check`, `/scan/tree`, and `/sweeps` require a bearer token per caller. `/healthz`, `/readyz`, and `/version` stay unauthenticated for probes. See [docs/deployment.md](docs/deployment.md) for systemd units, tmpfs setup, encrypted sweep disks, and a GitLab webhook example.
 
 ## Security and licensing
 
-- **No persistent storage of secrets.** `/check` stays entirely in memory. `/scan/tree` writes uploaded files only to a Linux `tmpfs` directory verified with `statfs`, refuses `.git` paths and path escapes, caps path depth and directory count, and removes each request directory immediately after scanning (as well as any leftovers on startup). API responses and normal logs carry redacted `match_preview` values and scrubbed reasons, never raw matches.
-- **No outbound network calls by default.** `trufflehog` runs with `--no-verification`. The only network traffic Atalaia initiates is to the configured LLM endpoint.
-- **Trusted LLM boundary.** Prompts include the raw matched values so the model can inspect them. Run the model server on your own network, or point at an external provider only if your policy permits sending code and candidate secrets there.
-- **AGPL subprocess boundary.** `trufflehog` is AGPL-3.0 ([source](https://github.com/trufflesecurity/trufflehog)). Atalaia invokes it only as a subprocess and never imports it as a Go module, keeping Atalaia under BSD-3-Clause (see [LICENSE](LICENSE)).
+`/check` stays in memory and never writes diffs or verdicts to disk. `/scan/tree` writes uploads only to a Linux `tmpfs` mount checked with `statfs` at startup, rejects `.git` paths and path escapes, and deletes each request directory as soon as detection finishes. History sweeps are the one exception because whole repositories do not fit in RAM; each job directory is deleted when the job ends, the whole `server.sweeps.dir` is wiped at startup, and the directory belongs on a throwaway encrypted volume.
+
+By default Atalaia makes no outbound network calls other than talking to your LLM endpoint. `trufflehog` runs with `--no-verification` and `kingfisher` with validation off.
+
+`trufflehog` is [AGPL-3.0](https://github.com/trufflesecurity/trufflehog). Atalaia runs it strictly as a subprocess and never imports it as a Go module, keeping Atalaia under [BSD-3-Clause](LICENSE).
 
 ## Testing
 
 ```sh
-make test                # unit tests (subprocess detector tests skip if binaries are absent)
-make test-integration    # runs detector and API tests against local trufflehog
+make test                # unit tests, subprocess detector tests skip if binaries are absent
+make test-integration    # detector and API tests against local trufflehog
 ```
 
-Against a running LLM backend, `make smoke CONFIG=path/to/atalaia.yaml` checks the end-to-end pipeline on a single diff, and `make smoke-corpus CONFIG=...` runs the [200-fixture evaluation corpus](internal/integration/testdata/README.md) (including 87 positive/negative contrast pairs).
+Against a running LLM, `make smoke CONFIG=path/to/atalaia.yaml` checks a single diff end to end, and `make smoke-corpus CONFIG=...` runs the [evaluation corpus](internal/integration/testdata/README.md) of 200 fixtures in `diffs/`, including 87 positive/negative contrast pairs.
 
 ## Disclosure
 
-Most of this repository was written with AI coding tools under human supervision, review, and testing. The config and logging bootstrap was borrowed from [Headscale](https://github.com/juanfont/headscale).
+Most of this repository was written with AI coding tools, reviewed and tested by hand. The config and logging bootstrap is borrowed from [Headscale](https://github.com/juanfont/headscale).
