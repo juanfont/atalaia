@@ -4,6 +4,8 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versioning: [S
 
 ## [Unreleased]
 
+## [0.11.1], 2026-12-14
+
 ### Fixed
 
 - **A line over 1 MiB no longer hides the rest of a diff.** Both diff
