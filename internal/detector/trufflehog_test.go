@@ -3,6 +3,7 @@ package detector
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"os/exec"
 	"testing"
 
@@ -128,5 +129,48 @@ func TestParseTrufflehogStream_FallbacksIgnoreDecoys(t *testing.T) {
 	// wrong one ("admin" alone appears on line 2).
 	if out[2].File != "" || out[2].Line != 0 {
 		t.Errorf("unconfirmed URL located at (%q, %d), want none", out[2].File, out[2].Line)
+	}
+}
+
+// trufflehog also looks inside base64 and reports the decoded value,
+// which no line of the diff holds. It is placed on the line whose
+// base64, standard or URL-safe, padded or not, decodes to it.
+func TestParseTrufflehogStream_LocatesDecodedValues(t *testing.T) {
+	const value = "demo-token-Zq7Lw2Xn9Rt4"
+	plain := "{\"note\":\"~~??>>\",\"token\":\"" + value + "\"}"
+	jsonl := []byte(`{"DetectorName":"Demo","DecoderName":"BASE64","Raw":"` + value + `"}`)
+	for name, enc := range map[string]*base64.Encoding{"standard": base64.StdEncoding, "unpadded": base64.RawStdEncoding,
+		"url": base64.URLEncoding, "unpadded url": base64.RawURLEncoding} {
+		diff := []byte(newFileDiff("demo/other.yaml", "data: "+enc.EncodeToString([]byte("nothing of interest in here"))) +
+			newFileDiff("demo/secret.yaml", "kind: Secret", "data: "+enc.EncodeToString([]byte(plain))))
+		out := parseTrufflehogStream(bytes.NewReader(jsonl), diff)
+		if len(out) != 1 || out[0].File != "demo/secret.yaml" || out[0].Line != 2 || out[0].Match != value {
+			t.Errorf("%s: %+v", name, out)
+		}
+	}
+	// In no line, encoded or not: no location beats a wrong one.
+	if out := parseTrufflehogStream(bytes.NewReader(jsonl), []byte(newFileDiff("demo/a.txt", "nothing"))); len(out) != 1 || out[0].File != "" {
+		t.Errorf("%+v", out)
+	}
+}
+
+// trufflehog itself, on a URL only base64 holds and it rewrites.
+func TestTrufflehog_DecodedValueHasALocation(t *testing.T) {
+	if _, err := exec.LookPath("trufflehog"); err != nil {
+		t.Skip("trufflehog not on PATH")
+	}
+	secret := "postgresql://demo:Birch-Harbor-42@db.demo.internal/metrics"
+	diff := []byte(newFileDiff("demo/secret.yaml", "kind: Secret", "data: "+base64.StdEncoding.EncodeToString([]byte("url = "+secret+"\n"))))
+	out, err := NewTrufflehog(types.TrufflehogConfig{Binary: "trufflehog"}).Scan(context.Background(), diff)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(out) == 0 {
+		t.Skip("this trufflehog doesn't report it")
+	}
+	for _, f := range out {
+		if f.File != "demo/secret.yaml" || f.Line != 2 {
+			t.Errorf("%s at %q:%d", f.DetectorName, f.File, f.Line)
+		}
 	}
 }

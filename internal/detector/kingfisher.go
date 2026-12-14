@@ -226,8 +226,9 @@ func (k *Kingfisher) Warm(ctx context.Context) (WarmResult, error) {
 // parseKingfisherStream reads finding records from a stdin scan. The
 // reported line counts lines of the diff text and the path is
 // kingfisher's temporary copy, so the value is placed by locating it in
-// the diff.
+// the diff, or in what the diff's base64 decodes to.
 func parseKingfisherStream(r io.Reader, diff []byte) []Finding {
+	loc := newLocator(diff)
 	var out []Finding
 	eachKingfisherRecord(r, func(rec kingfisherRecord) {
 		f, _, ok := rec.finding()
@@ -238,9 +239,12 @@ func parseKingfisherStream(r io.Reader, diff []byte) []Finding {
 		if strings.Contains(f.Match, "\n") {
 			// Whole value only: a first line such as "-----BEGIN ...
 			// KEY-----" could match a decoy key earlier in the diff.
-			f.File, f.Line = locateInBlocks(diff, strings.TrimRight(f.Match, "\n"))
+			f.File, f.Line = loc.whole(strings.TrimRight(f.Match, "\n"))
 		} else {
-			f.File, f.Line = locateInDiff(diff, f.Match)
+			f.File, f.Line = loc.line(f.Match)
+		}
+		if f.File == "" {
+			f.File, f.Line = loc.encoded(strings.TrimRight(f.Match, "\n"))
 		}
 		out = append(out, f)
 	})

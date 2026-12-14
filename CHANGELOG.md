@@ -4,6 +4,20 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versioning: [S
 
 ## [Unreleased]
 
+### Fixed
+
+- **A line over 1 MiB no longer hides the rest of a diff.** Both diff
+  parsers stopped at one, as a notebook with a large embedded image can
+  hold, so `/check` ran gitleaks and the deep scan on nothing after it,
+  later files included, and gave trufflehog and kingfisher findings
+  from there no file or line. Lines of any length are now read. In a
+  finding's context, a line over 4 KiB keeps only the part around the
+  match.
+- **Values decoded from base64 have a location.** trufflehog
+  and kingfisher look inside base64, and `/check` reported what they
+  found there with an empty `file` and `line` 0. They are now placed
+  on the line whose base64 decodes to them.
+
 ## [0.11.0], 2026-12-11
 
 ### Added

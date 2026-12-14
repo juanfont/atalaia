@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"net/url"
 	"os/exec"
 	"strings"
 
@@ -166,6 +165,7 @@ func parseTrufflehogTreeStream(r io.Reader, rootDir string) ([]Finding, int) {
 // the Raw match value, since `trufflehog stdin` does not preserve
 // source positions.
 func parseTrufflehogStream(r io.Reader, diff []byte) []Finding {
+	loc := newLocator(diff)
 	var out []Finding
 	sc := bufio.NewScanner(r)
 	sc.Buffer(make([]byte, 64*1024), 4*1024*1024)
@@ -185,7 +185,7 @@ func parseTrufflehogStream(r io.Reader, diff []byte) []Finding {
 		if match == "" {
 			continue
 		}
-		file, lineNum := locateRewritten(diff, match)
+		file, lineNum := loc.rewritten(match)
 		out = append(out, Finding{
 			DetectorType: "trufflehog",
 			DetectorName: res.DetectorName,
@@ -232,73 +232,6 @@ func (t *Trufflehog) commonArgs(source string) []string {
 		args = append(args, "--exclude-detectors", d)
 	}
 	return append(args, t.cfg.ExtraArgs...)
-}
-
-// locateRewritten places a trufflehog stdin value in the diff. trufflehog
-// does not report positions on stdin, and its value is not always text
-// from the diff: it rewrites connection URLs (adds the default port,
-// drops the path and query) and returns multi-line values whole.
-//
-// Each fallback must be confirmed, because a wrong line hands the model
-// the wrong context, and a decoy planted earlier in the diff could steer
-// a real secret toward a dismissal:
-//   - a multi-line value matches only whole, inside one run of added
-//     lines, never by its first line alone;
-//   - a URL's "user:password@" or password counts only on a line that
-//     also holds the URL's host.
-//
-// Anything unconfirmed stays unlocated. The value itself is kept as the
-// match.
-func locateRewritten(diff []byte, raw string) (string, int) {
-	if file, line := locateInDiff(diff, raw); file != "" {
-		return file, line
-	}
-	if v := strings.TrimRight(raw, "\n"); strings.Contains(v, "\n") {
-		return locateInBlocks(diff, v)
-	}
-	u, err := url.Parse(raw)
-	if err != nil || u.User == nil || u.Hostname() == "" {
-		return "", 0
-	}
-	pw, ok := u.User.Password()
-	if !ok || pw == "" {
-		return "", 0
-	}
-	candidates := []string{u.User.String() + "@"}
-	if enc, ok := userinfoPassword(raw); ok {
-		candidates = append(candidates, enc)
-	}
-	candidates = append(candidates, pw)
-	host := u.Hostname()
-	for _, c := range candidates {
-		if file, line := locateLineWith(diff, c, host); file != "" {
-			return file, line
-		}
-	}
-	return "", 0
-}
-
-// locateInBlocks finds a multi-line value whole inside one contiguous
-// run of added lines and returns the line it starts on.
-func locateInBlocks(diff []byte, value string) (string, int) {
-	for _, block := range WalkDiff(diff) {
-		if idx := strings.Index(block.Content, value); idx >= 0 {
-			return block.Path, block.StartLine + strings.Count(block.Content[:idx], "\n")
-		}
-	}
-	return "", 0
-}
-
-// locateLineWith finds the first added line holding both needle and host.
-func locateLineWith(diff []byte, needle, host string) (string, int) {
-	for _, block := range WalkDiff(diff) {
-		for i, line := range strings.Split(block.Content, "\n") {
-			if strings.Contains(line, needle) && strings.Contains(line, host) {
-				return block.Path, block.StartLine + i
-			}
-		}
-	}
-	return "", 0
 }
 
 // userinfoPassword returns a URL's password as written, percent

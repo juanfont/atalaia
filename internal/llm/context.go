@@ -1,8 +1,6 @@
 package llm
 
 import (
-	"bufio"
-	"bytes"
 	"fmt"
 	"sort"
 	"strconv"
@@ -35,6 +33,10 @@ const truncMark = "…[truncated]"
 // minified or generated line — noise that can blow the prompt budget.
 const maxMatchChars = 2048
 
+// maxContextLine bounds one line of a finding's context. Minified code
+// and embedded images run to megabytes on one line.
+const maxContextLine = 4096
+
 // clampStr truncates s to at most maxBytes, appending a marker. Used to
 // bound a single oversized field (e.g. a match on a minified line).
 func clampStr(s string, maxBytes int) string {
@@ -65,6 +67,27 @@ func clampMiddle(s string, maxBytes int) string {
 	}
 	half := (maxBytes - len(truncMark)) / 2
 	return s[:half] + truncMark + s[len(s)-half:]
+}
+
+// clampLine bounds a context line to maxContextLine, around match when
+// the line holds it, else to its head and tail.
+func clampLine(s, match string) string {
+	if len(s) <= maxContextLine {
+		return s
+	}
+	i := strings.Index(s, match)
+	if match == "" || i < 0 {
+		return clampMiddle(s, maxContextLine)
+	}
+	start := min(max(0, i-max(0, maxContextLine-len(match))/2), len(s)-maxContextLine)
+	out := s[start : start+maxContextLine]
+	if start > 0 {
+		out = truncMark + out
+	}
+	if start+maxContextLine < len(s) {
+		out += truncMark
+	}
+	return out
 }
 
 // fileIndex is the post-image of a unified diff, organized by file
@@ -100,11 +123,8 @@ func buildFileIndex(diff []byte) fileIndex {
 		fl.text[n] = t
 	}
 
-	sc := bufio.NewScanner(bytes.NewReader(diff))
-	sc.Buffer(make([]byte, 64*1024), 1024*1024)
 	var lines detector.DiffLines
-	for sc.Scan() {
-		line := sc.Text()
+	detector.EachLine(diff, func(line string) {
 		kind, start := lines.Classify(line)
 		switch kind {
 		case detector.LineFileStart:
@@ -127,7 +147,7 @@ func buildFileIndex(diff []byte) fileIndex {
 				newLine++
 			}
 		}
-	}
+	})
 
 	for _, fl := range idx {
 		sort.Ints(fl.nums)
@@ -165,8 +185,9 @@ func buildFileIndexFromFiles(files []detector.TreeFile) fileIndex {
 
 // findingContext returns the ±n surrounding new-file lines for a
 // (file, line), formatted as "<num>: <text>" with the matched line
-// highlighted. Returns "" when the file isn't in the diff.
-func findingContext(idx fileIndex, file string, line, n int) string {
+// highlighted. A line over maxContextLine keeps the part around match.
+// Returns "" when the file isn't in the diff.
+func findingContext(idx fileIndex, file string, line, n int, match string) string {
 	fl, ok := idx[file]
 	if !ok {
 		return ""
@@ -185,7 +206,7 @@ func findingContext(idx fileIndex, file string, line, n int) string {
 		if ln == line {
 			marker = ">"
 		}
-		fmt.Fprintf(&b, "%s %*d: %s\n", marker, width, ln, fl.text[ln])
+		fmt.Fprintf(&b, "%s %*d: %s\n", marker, width, ln, clampLine(fl.text[ln], match))
 	}
 	return strings.TrimRight(b.String(), "\n")
 }
@@ -240,7 +261,7 @@ func packBatches(findings []detector.DedupedFinding, idx fileIndex, contextLines
 	var current []PromptFinding
 	currentTokens := 0
 	for _, f := range findings {
-		ctx := findingContext(idx, f.File, f.Line, contextLines)
+		ctx := findingContext(idx, f.File, f.Line, contextLines, f.Match)
 		pf := PromptFinding{
 			ID:         f.ID,
 			File:       f.File,

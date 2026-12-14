@@ -1,7 +1,6 @@
 package detector
 
 import (
-	"bufio"
 	"bytes"
 	"strconv"
 	"strings"
@@ -15,6 +14,17 @@ type AddedBlock struct {
 	Path      string
 	StartLine int
 	Content   string
+}
+
+// EachLine calls fn with each line of text, as bufio.ScanLines splits
+// them but of any length. A scanner stops at a line over its buffer, and
+// what follows in the diff would be silently left out.
+func EachLine(text []byte, fn func(line string)) {
+	for len(text) > 0 {
+		line, rest, _ := bytes.Cut(text, []byte{'\n'})
+		fn(string(bytes.TrimSuffix(line, []byte{'\r'})))
+		text = rest
+	}
 }
 
 // WalkDiff parses a unified diff and returns one AddedBlock per
@@ -43,11 +53,8 @@ func WalkDiff(diff []byte) []AddedBlock {
 		blockBuf = blockBuf[:0]
 	}
 
-	scanner := bufio.NewScanner(bytes.NewReader(diff))
-	scanner.Buffer(make([]byte, 64*1024), 1024*1024)
 	var lines DiffLines
-	for scanner.Scan() {
-		line := scanner.Text()
+	EachLine(diff, func(line string) {
 		kind, start := lines.Classify(line)
 		switch kind {
 		case LineFileStart:
@@ -78,7 +85,7 @@ func WalkDiff(diff []byte) []AddedBlock {
 				newLine++
 			}
 		}
-	}
+	})
 	flush()
 	return blocks
 }
@@ -105,17 +112,7 @@ func LocateInDiff(diff []byte, needle string) (string, int) {
 }
 
 func locateInDiff(diff []byte, needle string) (string, int) {
-	if needle == "" {
-		return "", 0
-	}
-	for _, block := range WalkDiff(diff) {
-		for i, line := range strings.Split(block.Content, "\n") {
-			if strings.Contains(line, needle) {
-				return block.Path, block.StartLine + i
-			}
-		}
-	}
-	return "", 0
+	return newLocator(diff).line(needle)
 }
 
 // parseHunkNewStart pulls the new-file starting line from a unified-diff

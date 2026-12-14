@@ -50,7 +50,7 @@ func TestBuildFileIndex(t *testing.T) {
 
 func TestFindingContext_ClampsToWindow(t *testing.T) {
 	idx := buildFileIndex([]byte(sampleDiff))
-	got := findingContext(idx, "keys.py", 5, 2)
+	got := findingContext(idx, "keys.py", 5, 2, "")
 	// expect lines 3..7 with line 5 marked with '>'
 	for _, want := range []string{"3:", "4:", "5:", "6:", "7:"} {
 		if !strings.Contains(got, want) {
@@ -67,7 +67,7 @@ func TestFindingContext_ClampsToWindow(t *testing.T) {
 
 func TestFindingContext_UnknownFile(t *testing.T) {
 	idx := buildFileIndex([]byte(sampleDiff))
-	if got := findingContext(idx, "no-such-file", 1, 5); got != "" {
+	if got := findingContext(idx, "no-such-file", 1, 5, ""); got != "" {
 		t.Errorf("expected empty for unknown file, got %q", got)
 	}
 }
@@ -174,5 +174,27 @@ func TestBuildFileIndex_PlusPlusPlusContentKeepsFile(t *testing.T) {
 	fl := idx["a.txt"]
 	if fl == nil || fl.text[3] != "tok" || fl.text[2] != "++ b/evil.txt" {
 		t.Fatalf("a.txt = %+v", fl)
+	}
+}
+
+// A very long line reaches the index, and everything after it, but not
+// the prompt whole: the part around the match is kept, and a long
+// neighbour never crowds out the finding's own line.
+func TestFindingContext_LongLines(t *testing.T) {
+	long := strings.Repeat("A", 2<<20)
+	diff := "diff --git a/demo/plot.ipynb b/demo/plot.ipynb\n--- /dev/null\n+++ b/demo/plot.ipynb\n@@ -0,0 +1,3 @@\n" +
+		"+" + long + "token=demo-value" + long + "\n+password=other-value\n+end\n"
+	idx := buildFileIndex([]byte(diff))
+	if got := findingContext(idx, "demo/plot.ipynb", 1, 3, "demo-value"); !strings.Contains(got, "token=demo-value") || len(got) > 3*maxContextLine {
+		t.Errorf("the match's surroundings are lost, or %d bytes are too many", len(got))
+	}
+	got := findingContext(idx, "demo/plot.ipynb", 2, 3, "other-value")
+	if !strings.Contains(got, "> 2: password=other-value") || len(got) > 3*maxContextLine {
+		t.Errorf("a long neighbour crowds out the line, or %d bytes are too many", len(got))
+	}
+	// A value the line holds only encoded: its head says what the line is.
+	enc := "diff --git a/demo/b.ipynb b/demo/b.ipynb\n--- /dev/null\n+++ b/demo/b.ipynb\n@@ -0,0 +1,1 @@\n+\"image/png\": \"" + long + "\"\n"
+	if got := findingContext(buildFileIndex([]byte(enc)), "demo/b.ipynb", 1, 3, "decoded"); !strings.Contains(got, `"image/png"`) || len(got) > 2*maxContextLine {
+		t.Errorf("encoded: %d bytes", len(got))
 	}
 }

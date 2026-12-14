@@ -1,8 +1,10 @@
 package detector
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -122,5 +124,49 @@ func TestWalkDiff_PlusPlusPlusContentKeepsFile(t *testing.T) {
 	}
 	if f, l := LocateInDiff([]byte(diff), "SECRET_Z"); f != "a.txt" || l != 3 {
 		t.Fatalf("located at %s:%d, want a.txt:3", f, l)
+	}
+}
+
+// newFileDiff is a diff that adds one file with these lines.
+func newFileDiff(path string, lines ...string) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "diff --git a/%s b/%s\nnew file mode 100644\n--- /dev/null\n+++ b/%s\n@@ -0,0 +1,%d @@\n", path, path, path, len(lines))
+	for _, l := range lines {
+		b.WriteString("+" + l + "\n")
+	}
+	return b.String()
+}
+
+// A line of any length is read, and so is everything after it: a
+// notebook keeps each image on one line, which can pass a megabyte.
+func TestWalkDiff_LongLineHidesNothing(t *testing.T) {
+	long := strings.Repeat("A", 3<<20)
+	diff := []byte(newFileDiff("demo/plot.ipynb", "{", long+"needle-one", "needle-two") + newFileDiff("demo/app.env", "KEY=needle-three"))
+	for needle, want := range map[string]string{
+		"needle-one":   "demo/plot.ipynb:2",
+		"needle-two":   "demo/plot.ipynb:3",
+		"needle-three": "demo/app.env:1",
+	} {
+		file, line := LocateInDiff(diff, needle)
+		if got := fmt.Sprintf("%s:%d", file, line); got != want {
+			t.Errorf("%s located at %s, want %s", needle, got, want)
+		}
+	}
+}
+
+// Lines split as bufio.ScanLines splits them: one trailing CR is
+// dropped, and a last line needs no newline.
+func TestEachLine(t *testing.T) {
+	for in, want := range map[string][]string{
+		"":             nil,
+		"a":            {"a"},
+		"a\n":          {"a"},
+		"a\r\n\nb\r\r": {"a", "", "b\r"},
+	} {
+		var got []string
+		EachLine([]byte(in), func(l string) { got = append(got, l) })
+		if !slices.Equal(got, want) {
+			t.Errorf("%q: %q, want %q", in, got, want)
+		}
 	}
 }

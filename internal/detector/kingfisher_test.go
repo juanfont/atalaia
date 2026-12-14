@@ -3,6 +3,7 @@ package detector
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -241,5 +242,17 @@ func TestParseKingfisherStream_MultiLineDiffValue(t *testing.T) {
 	}
 	if out[0].File != "k.pem" || out[0].Line != 2 {
 		t.Errorf("located at (%q, %d), want (k.pem, 2)", out[0].File, out[0].Line)
+	}
+}
+
+// kingfisher looks inside base64 too: the decoded value is placed on
+// the line that encodes it.
+func TestParseKingfisherStream_LocatesDecodedValues(t *testing.T) {
+	const value = "demo-token-Zq7Lw2Xn9Rt4"
+	diff := []byte(newFileDiff("demo/secret.yaml", "kind: Secret", "data: "+base64.StdEncoding.EncodeToString([]byte("token="+value))))
+	rec := `{"rule":{"name":"Demo","id":"demo.1"},"finding":{"snippet":"` + value + `","path":"/tmp/x","line":7}}`
+	out := parseKingfisherStream(strings.NewReader(rec), diff)
+	if len(out) != 1 || out[0].File != "demo/secret.yaml" || out[0].Line != 2 {
+		t.Fatalf("%+v", out)
 	}
 }
