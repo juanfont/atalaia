@@ -4,6 +4,8 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versioning: [S
 
 ## [Unreleased]
 
+## [0.11.2], 2026-12-15
+
 ### Fixed
 
 - **`/check` reports only what a diff adds.** trufflehog and
