@@ -174,3 +174,30 @@ func TestTrufflehog_DecodedValueHasALocation(t *testing.T) {
 		}
 	}
 }
+
+// What trufflehog reports from a deleted file or an unchanged line is
+// seen there, its URLs rewritten or not, and nothing else is.
+func TestTrufflehog_UnaddedValues(t *testing.T) {
+	if _, err := exec.LookPath("trufflehog"); err != nil {
+		t.Skip("trufflehog not on PATH")
+	}
+	url := "postgresql://demo:Birch-Harbor-42@db.demo.internal/metrics"
+	for name, diff := range map[string]string{
+		"deleted file":   "diff --git a/demo/old.env b/demo/old.env\ndeleted file mode 100644\n--- a/demo/old.env\n+++ /dev/null\n@@ -1,2 +0,0 @@\n-# old\n-DB=" + url + "\n",
+		"unchanged line": "diff --git a/demo/a.env b/demo/a.env\n--- a/demo/a.env\n+++ b/demo/a.env\n@@ -1,2 +1,3 @@\n DB=" + url + "\n+# a note\n # end\n",
+	} {
+		out, err := NewTrufflehog(types.TrufflehogConfig{Binary: "trufflehog"}).Scan(context.Background(), []byte(diff))
+		if err != nil || len(out) == 0 {
+			t.Fatalf("%s: %v %v", name, out, err)
+		}
+		unadded := Unadded([]byte(diff))
+		for _, f := range out {
+			if f.File != "" || !unadded(f.Match) {
+				t.Errorf("%s: %s at %q, unadded %v", name, f.DetectorName, f.File, unadded(f.Match))
+			}
+		}
+		if unadded("demo-nowhere-Hq2Ws5") {
+			t.Errorf("%s: a value it doesn't hold", name)
+		}
+	}
+}

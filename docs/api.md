@@ -199,6 +199,7 @@ Per-request observability. Counts, not summaries.
   "llm_model": "google/gemma-4-E4B-it",
   "llm_latency_ms": 4321,
   "total_latency_ms": 4892,
+  "unlocated": 2,
   "truncated": false,
   "deep_scan": {
     "status": "complete",
@@ -216,6 +217,7 @@ Per-request observability. Counts, not summaries.
 ```
 
 - `raw_findings` is pre-dedup, `after_dedup` is what the LLM saw. The difference is multiple scanners catching the same `(file, line, match)`.
+- `unlocated`, present when not zero, counts findings trufflehog and kingfisher report from removed lines and from the unchanged lines around an edit, and from no added line. They aren't reviewed or returned: what a diff removes or leaves as it was isn't something it adds, and a secret removed here was added by an earlier commit. A finding seen on no line at all, or verified live, is still returned, with an empty `file`.
 - `llm_invoked: false` happens when every finding short-circuited (all verified, all sentinels) or zero findings. The response is sub-200ms in that case.
 - `llm_calls > 1` means the findings were split across calls — per-finding mode for a large diff (see `llm.context_budget`) and/or batching by `llm.max_findings_per_call`. All findings are still adjudicated and returned.
 - `unreviewed > 0` means some findings came back without a usable verdict (gap-filled to the `unreviewed` verdict). Retry or review them; do not read as clean. Should be near-zero in healthy operation.

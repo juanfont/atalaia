@@ -181,3 +181,58 @@ func (l *locator) decodedRuns() []decodedRun {
 func notBase64(r rune) bool {
 	return !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '+' || r == '/' || r == '-' || r == '_')
 }
+
+// Unadded reports whether a value is on a line a hunk removes or leaves
+// as it was, and on no line it adds, each placed as a trufflehog value
+// is. Text outside a hunk, such as a commit message, and a hunk whose
+// counts don't parse count for nothing: what can't be told apart is
+// kept. It reads the diff once, at its first call.
+func Unadded(diff []byte) func(value string) bool {
+	var before, after *locator
+	return func(value string) bool {
+		if before == nil {
+			before, after = &locator{blocks: unaddedBlocks(diff)}, newLocator(diff)
+		}
+		if file, _ := after.rewritten(value); file != "" {
+			return false
+		}
+		file, _ := before.rewritten(value)
+		return file != ""
+	}
+}
+
+// unaddedBlocks is each run of removed and unchanged lines inside a hunk
+// whose counts parsed, as WalkDiff gives the added ones. Their path and
+// line say nothing: only whether a value is there counts.
+func unaddedBlocks(diff []byte) []AddedBlock {
+	var blocks []AddedBlock
+	var run []string
+	flush := func() {
+		if len(run) > 0 {
+			blocks = append(blocks, AddedBlock{Path: "-", StartLine: 1, Content: strings.Join(run, "\n")})
+			run = run[:0]
+		}
+	}
+	var lines DiffLines
+	EachLine(diff, func(line string) {
+		inHunk := lines.remOld > 0 || lines.remNew > 0
+		kind, _ := lines.Classify(line)
+		if !inHunk {
+			flush()
+			return
+		}
+		switch kind {
+		case LineRemoved:
+			run = append(run, line[1:])
+		case LineContext:
+			if strings.HasPrefix(line, " ") {
+				line = line[1:]
+			}
+			run = append(run, line)
+		default:
+			flush()
+		}
+	})
+	flush()
+	return blocks
+}

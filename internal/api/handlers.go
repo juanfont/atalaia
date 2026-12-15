@@ -56,11 +56,26 @@ func (a *App) Check(w http.ResponseWriter, r *http.Request) {
 		metrics.DetectorFindingsTotal.WithLabelValues(f.DetectorType).Inc()
 	}
 
+	// trufflehog and kingfisher read the whole diff, removed lines and the
+	// unchanged ones around an edit included, and what they find there
+	// comes back with no file. Seen on such a line, it isn't anything this
+	// diff adds. One found nowhere, or verified live, still goes out, and
+	// so does any other detector's.
+	added, unlocated := raw[:0:0], 0
+	unadded := detector.Unadded(diff)
+	for _, f := range raw {
+		if f.File == "" && !f.Verified && (f.DetectorType == "trufflehog" || f.DetectorType == "kingfisher") && unadded(f.Match) {
+			unlocated++
+			continue
+		}
+		added = append(added, f)
+	}
+
 	// A detector failed and we have nothing to show. Returning 200 with
 	// empty verdicts here would report a false "clean" — the caller
 	// cannot tell a real clean from a scan that never ran. Fail closed
 	// with a retryable 503 instead.
-	if len(errs) > 0 && len(raw) == 0 {
+	if len(errs) > 0 && len(added) == 0 {
 		summary := detectorErrorSummary(errs)
 		a.logger.Warn().Str("request_id", reqID).Str("detectors", summary).Msg("scan inconclusive, returning 503")
 		metrics.CheckRequestsTotal.WithLabelValues("503").Inc()
@@ -68,7 +83,7 @@ func (a *App) Check(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	deduped := detector.Dedup(raw)
+	deduped := detector.Dedup(added)
 
 	// ---- LLM stage ----
 	result, err := a.adjudicator.Adjudicate(r.Context(), diff, deduped)
@@ -171,6 +186,7 @@ func (a *App) Check(w http.ResponseWriter, r *http.Request) {
 			LLMModel:       a.config.LLM.Model,
 			LLMLatencyMs:   result.LLMLatency.Milliseconds(),
 			TotalLatencyMs: total.Milliseconds(),
+			Unlocated:      unlocated,
 			Truncated:      result.Truncated,
 			DetectorErrors: detectorErrorList(errs),
 			DeepScan:       deepStats,
@@ -312,6 +328,7 @@ func (a *App) writeAudit(reqID, clientName string, r *http.Request, diff []byte,
 		DetectorsRun: resp.Stats.DetectorsRun,
 		RawFindings:  resp.Stats.RawFindings,
 		AfterDedup:   resp.Stats.AfterDedup,
+		Unlocated:    resp.Stats.Unlocated,
 		Confirmed:    resp.Stats.Confirmed,
 		Dismissed:    resp.Stats.Dismissed,
 		LLMInvoked:   resp.Stats.LLMInvoked,

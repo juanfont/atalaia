@@ -118,7 +118,10 @@ type Stats struct {
 	LLMModel       string `json:"llm_model"`
 	LLMLatencyMs   int64  `json:"llm_latency_ms"`
 	TotalLatencyMs int64  `json:"total_latency_ms"`
-	Truncated      bool   `json:"truncated"`
+	// Unlocated counts findings seen only on a removed line, or an unchanged
+	// one around an edit. They aren't reviewed or returned.
+	Unlocated int  `json:"unlocated,omitempty"`
+	Truncated bool `json:"truncated"`
 	// DetectorErrors lists detectors that failed to complete this
 	// scan (timeout, crash, kill). Present only when non-empty. A
 	// caller that sees entries here must NOT treat a zero-finding

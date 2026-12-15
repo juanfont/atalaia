@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -595,6 +596,76 @@ func TestCheck_PartialFailureSurfacesInStats(t *testing.T) {
 	}
 	if len(out.Verdicts) == 0 {
 		t.Errorf("partial failure should still report the finding gitleaks produced")
+	}
+}
+
+// trufflehog and kingfisher read the whole diff: a value on a removed
+// line, or an unchanged one shown around an edit, comes back with no
+// file. Seen there, it isn't something the diff adds: it never reaches
+// the model or the verdicts, and stats.unlocated counts it. A value
+// found nowhere still goes out with no file, and so does one verified
+// live: dropping either could hide a new secret.
+func TestCheck_OnlyAddedLinesCount(t *testing.T) {
+	diff := "diff --git a/demo/old.env b/demo/old.env\ndeleted file mode 100644\n--- a/demo/old.env\n+++ /dev/null\n@@ -1,2 +0,0 @@\n" +
+		"-# old\n-KEY=demo-removed-Rt4Vb8\n" +
+		"diff --git a/demo/app.env b/demo/app.env\n--- a/demo/app.env\n+++ b/demo/app.env\n@@ -1,2 +1,4 @@\n" +
+		" OLD=demo-unchanged-Kp3Hs6\n+NEW=demo-added-Zq7Lw2Xn\n+DB=postgresql://demo:Live-Pw-91@db.demo.internal\n # end\n"
+	ghost := func(match string, verified bool) detector.Finding {
+		return detector.Finding{DetectorType: "trufflehog", DetectorName: "Demo", Match: match, Verified: verified}
+	}
+	var seen []detector.DedupedFinding
+	srv := newTestServerWithDetectors(t, &fakeAdjudicator{captureFinds: &seen},
+		stubDetector{name: "trufflehog", find: []detector.Finding{
+			{DetectorType: "trufflehog", DetectorName: "Demo", File: "demo/app.env", Line: 2, Match: "demo-added-Zq7Lw2Xn"},
+			ghost("demo-removed-Rt4Vb8", false),
+			ghost("demo-unchanged-Kp3Hs6", false),
+			ghost("demo-nowhere-Hq2Ws5", false),
+			ghost("demo-removed-Rt4Vb8-but-verified", true),
+		}},
+		stubDetector{name: "other", find: []detector.Finding{{DetectorType: "other", DetectorName: "Demo", Match: "demo-removed-Rt4Vb8"}}})
+	defer srv.Close()
+	// The verified one is a different value, as trufflehog would see it; make the diff hold it too.
+	diff = strings.Replace(diff, "-# old\n", "-# old\n-ALSO=demo-removed-Rt4Vb8-but-verified\n", 1)
+	resp, err := http.Post(srv.URL+"/check", "text/x-diff", strings.NewReader(diff))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	var out apitypes.CheckResponse
+	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, d := range seen {
+		got = append(got, d.Match)
+	}
+	slices.Sort(got)
+	// Only trufflehog and kingfisher read lines a diff doesn't add: another
+	// detector's unplaced finding goes on.
+	want := []string{"demo-added-Zq7Lw2Xn", "demo-nowhere-Hq2Ws5", "demo-removed-Rt4Vb8", "demo-removed-Rt4Vb8-but-verified"}
+	if resp.StatusCode != http.StatusOK || !slices.Equal(got, want) || len(out.Verdicts) != 4 {
+		t.Fatalf("status %d, the model saw %v, %d verdicts", resp.StatusCode, got, len(out.Verdicts))
+	}
+	if out.Stats.Unlocated != 2 || out.Stats.RawFindings != 6 {
+		t.Errorf("stats %+v", out.Stats)
+	}
+}
+
+// When a detector failed and all the others found is on lines the diff
+// doesn't add, the scan is as inconclusive as one that found nothing.
+func TestCheck_InconclusiveWhenOnlyUnaddedLinesRemain(t *testing.T) {
+	diff := "diff --git a/demo/a.env b/demo/a.env\n--- a/demo/a.env\n+++ b/demo/a.env\n@@ -1 +1,2 @@\n KEY=demo-unchanged-Kp3Hs6\n+# note\n"
+	srv := newTestServerWithDetectors(t, &fakeAdjudicator{},
+		stubDetector{name: "trufflehog", find: []detector.Finding{{DetectorType: "trufflehog", DetectorName: "Demo", Match: "demo-unchanged-Kp3Hs6"}}},
+		stubDetector{name: "kingfisher", err: errors.New("signal: killed")})
+	defer srv.Close()
+	resp, err := http.Post(srv.URL+"/check", "text/x-diff", strings.NewReader(diff))
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusServiceUnavailable {
+		t.Fatalf("status %d, want 503", resp.StatusCode)
 	}
 }
 

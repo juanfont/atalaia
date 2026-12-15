@@ -66,6 +66,7 @@ type Entry struct {
 	DetectorsRun []string  `json:"detectors_run"`
 	RawFindings  int       `json:"raw_findings"`
 	AfterDedup   int       `json:"after_dedup"`
+	Unlocated    int       `json:"unlocated,omitempty"`
 	Confirmed    int       `json:"confirmed"`
 	Dismissed    int       `json:"dismissed"`
 	LLMInvoked   bool      `json:"llm_invoked"`

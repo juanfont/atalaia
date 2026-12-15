@@ -4,6 +4,16 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versioning: [S
 
 ## [Unreleased]
 
+### Fixed
+
+- **`/check` reports only what a diff adds.** trufflehog and
+  kingfisher read the whole diff, and returned secrets on removed
+  lines, such as a deleted file's, and on the unchanged lines shown
+  around an edit, with an empty `file` and `line` 0. Callers took them
+  for new. One seen on such a line and on no added one is now left
+  out, and `stats.unlocated` counts it. A value found on no line at
+  all, or verified live, is still returned without a file.
+
 ## [0.11.1], 2026-12-14
 
 ### Fixed
